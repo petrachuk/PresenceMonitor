@@ -16,3 +16,9 @@
 # OS files
 .DS_Store
 Thumbs.db
+
+# Host test build output
+tests/host/*.exe
+tests/host/*.obj
+tests/host/*.pdb
+tests/host/*.ilk

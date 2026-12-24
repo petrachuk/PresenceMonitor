@@ -247,6 +247,7 @@ Note: The Arduino Nano restarts when you open the serial monitor. The device res
 | `Button.h` | Button with debounce |
 | `Display.h` | Display driver (timer interrupt) |
 | `Storage.h` | EEPROM storage: 8 slots in a ring, sequence number, CRC-8 |
+| `tests/host/` | Logic test for a PC. Run `tests\host\build.bat` (MSVC compiler is necessary) |
 
 Source comments are in Simplified Technical Russian.
 
