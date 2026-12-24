@@ -25,3 +25,4 @@ tests/host/*.ilk
 
 # Serial logs
 log*.txt
+logs/

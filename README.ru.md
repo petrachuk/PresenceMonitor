@@ -262,6 +262,7 @@ E,uptime_s,событие[,данные]
 | `Display.h` | Драйвер дисплея (прерывание таймера) |
 | `Storage.h` | Хранение в EEPROM: 8 ячеек по кругу, номер записи, CRC-8 |
 | `tests/host/` | Тест логики на ПК. Запуск: `tests\host\build.bat` (нужен компилятор MSVC) |
+| `tools/serial-log.ps1` | Записывает журнал порта в папку `logs/` с временем компьютера (PowerShell) |
 
 Формат версии: `MAJOR.MINOR.PATCH`.
 
