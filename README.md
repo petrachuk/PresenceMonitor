@@ -1,92 +1,59 @@
-# Presence Monitor v1.0
+# Presence Monitor v1.1.0
 
-Smart desk presence detector with health reminders for Arduino (HC-SR04 + PIR + 7-Segment).
+A desk device for Arduino. It detects a person at the desk, counts the sitting time, and gives break reminders.
 
----
+Русская версия: [README.ru.md](README.ru.md). Audit report (Russian): [docs/AUDIT.ru.md](docs/AUDIT.ru.md).
 
-## Features
-- Hybrid / accurate presence detection (variance of ultrasonic + PIR motion fusion)
-- Adaptive seated baseline / automatic sitting time tracking with EEPROM persistence
-- Tiered / ergonomic reminders (LOOK20 / MICRO / ACTIVE / LONG1 / LONG2 / LIMIT)
-- Contextual / real-time display: variance / distance / session time
-- Non-blocking buzzer controller / production-ready (overflow-safe)
-- Wear-leveling EEPROM (rolling slots with CRC)
-- Automatic day rollover
-- Preparation phase before countdown (visual + acoustic)
-- Defensive handling of sensor miss / PIR idle
+This document uses Simplified Technical English (ASD-STE100) rules.
 
 ---
 
-## Hardware Requirements
-- Arduino Nano / Uno
-- HC-SR04 ultrasonic sensor
-- AM312 PIR sensor
-- 4-digit 7-segment display (common cathode)
-- Passive piezo buzzer
-- Push button
-- (Optional) 3D printed case
+## Functions
+
+- The device detects presence with an ultrasonic distance sensor and a PIR motion sensor.
+- The device counts the sitting time of the session and of the day.
+- The device gives six types of break reminders (sound and display).
+- The device keeps the sitting time of the day in EEPROM.
+- The main loop does not use `delay()`.
+
+## Limits
+
+- The device cannot tell a person who does not move from an empty chair at the same distance.
+- The device has no real-time clock. A new day starts after 6 hours of continuous absence.
+- You must adjust the detection thresholds on your desk. Refer to [Threshold adjustment](#threshold-adjustment).
 
 ---
 
-## Quick Start
-1. Upload `PresenceMonitor.ino` to Arduino.
-2. Connect hardware (see [Hardware Connection](#hardware-connection)).
-3. Place device on the desk, 30–80 cm from sitting position.
-4. Power on — device auto-calibrates baseline in ~10 seconds.
+## Hardware
 
----
+| Part | Quantity | Note |
+|------|----------|------|
+| Arduino Nano or Uno (ATmega328P, 5 V, 16 MHz) | 1 | Other boards are not supported |
+| HC-SR04 ultrasonic sensor | 1 | |
+| AM312 PIR sensor | 1 | |
+| 3461BS display, 4 digits, **common anode** | 1 | |
+| Resistor for each segment line | 8 | Refer to the caution below |
+| Passive piezo buzzer | 1 | |
+| Push button | 1 | Connect between A3 and GND |
 
-## Build
-Arduino UNO / Nano (ATmega328P).  
-Sketch footprint: ~13 KB Flash / ~520 B RAM.
+**CAUTION:** Install one resistor in each segment line. Without resistors, the current damages the display and the microcontroller. One digit pin supplies the current of all 8 segments. Keep this total current below 20 mA (use 1 kΩ resistors), or add a transistor for each digit.
 
----
+### Connections
 
-## Usage
-1. Power up → baseline learning (~first 10–20 readings).
-2. Sit down → presence prints `PRES-US` or `PRES-PIR`.
-3. Display cycles (auto-rotate every 3–5 s):
-   - Variance ×10 (DP on 2nd digit)
-   - Distance (cm) (DP on 3rd digit)
-   - Session time (minutes) (DP on 4th digit)
-4. Reminders:
-   - First 2s: reminder type number
-   - Then 5s preparation countdown (5→1)
-   - Then duration countdown
+| Arduino pin | Function | Note |
+|-------------|----------|------|
+| A0 | Buzzer | 2 kHz tone |
+| A1 | HC-SR04 TRIG | 10 µs pulse |
+| A2 | HC-SR04 ECHO | Pin-change interrupt PCINT10 |
+| A3 | Button | Internal pull-up. Pushed = LOW |
+| A5 | AM312 output | HIGH = motion |
+| D2…D9 | Segments A, B, C, D, E, F, G, DP | ON = LOW |
+| D10…D13 | Digits 1…4 (anodes) | ON = HIGH |
 
----
+Do not change the pins. The display driver and the echo interrupt use these pins directly.
 
-## Button
-- **Short press**
-  - If reminder active → dismiss
-  - Else → snooze (5 min)
-- **Long press (>1.5 s)** → reset session timers
+### 3461BS display pins
 
----
-
-## Reminders
-1. **LOOK20** — Every 20 min → Look away for 20 sec.
-2. **MICRO** — Every 45 min → Microbreak 2 min.
-3. **ACTIVE** — Every 90 min → Active break 5 min.
-4. **LONG1** — After 3 hours → Long break 15 min.
-5. **LONG2** — After 6 hours → Extended break 15 min.
-6. **LIMIT** — After 8 hours → Daily limit warning.
-
----
-
-## Hardware Connection
-
-| Pin | Function | Notes |
-|-----|----------|-------|
-| A0  | Buzzer (passive) | 2 kHz patterns |
-| A1  | HC-SR04 TRIG | 10 µs pulse |
-| A2  | HC-SR04 ECHO | Read pulse width |
-| A3  | Button (pull-up) | Short=Dismiss/Snooze, Long=Reset |
-| A5  | PIR (AM312) | Digital HIGH on motion |
-| 2-9 | Segments A,B,C,D,E,F,G,DP | Active LOW |
-| 10-13 | Digits 1..4 | Active HIGH |
-
-### 7-Segment Display Pinout (3461BS-1)
 ```
     12 11 10  9  8  7
    -------------------
@@ -96,155 +63,206 @@ Sketch footprint: ~13 KB Flash / ~520 B RAM.
      1  2  3  4  5  6
 ```
 
-### Segments → Arduino
-| Segment | Pin | Arduino |
-|---------|-----|---------|
-| A       | 11  | D2      |
-| B       | 7   | D3      |
-| C       | 4   | D4      |
-| D       | 2   | D5      |
-| E       | 1   | D6      |
-| F       | 10  | D7      |
-| G       | 5   | D8      |
-| DP      | 3   | D9      |
-
-### Digits (Common Cathodes) → Arduino
-| Digit   | Pin | Arduino |
-|---------|-----|---------|
-| Digit 1 | 12  | D10     |
-| Digit 2 | 9   | D11     |
-| Digit 3 | 8   | D12     |
-| Digit 4 | 6   | D13     |
+| Segment | Display pin | Arduino | | Digit | Display pin | Arduino |
+|---------|-------------|---------|-|-------|-------------|---------|
+| A  | 11 | D2 | | 1 | 12 | D10 |
+| B  | 7  | D3 | | 2 | 9  | D11 |
+| C  | 4  | D4 | | 3 | 8  | D12 |
+| D  | 2  | D5 | | 4 | 6  | D13 |
+| E  | 1  | D6 | | | | |
+| F  | 10 | D7 | | | | |
+| G  | 5  | D8 | | | | |
+| DP | 3  | D9 | | | | |
 
 ---
 
-## Calibration Guide
+## Installation
 
-### Initial Setup
-1. Place device on the desk (30–80 cm from sitting position).
-2. Power on and wait ~10 seconds for sensor stabilization.
-3. Sit normally — baseline auto-calibrates.
+1. Open `PresenceMonitor.ino` in the Arduino IDE. All `.h` files must be in the same folder.
+2. Select the board (Arduino Nano or Uno) and the port.
+3. Upload the sketch.
+4. Put the device on the desk. The sensors must point at your body. The distance must be 30 cm to 80 cm.
+5. Open the serial monitor at 115200 baud to see the log.
 
-### Adjusting Sensitivity
-Edit constants in `PresenceMonitor.ino`:
-```cpp
-constexpr float PRES_VARIANCE_THR = 1.5f;   // lower = more sensitive (entry)
-constexpr float ABS_VARIANCE_THR  = 0.3f;   // higher = slower exit detection
-constexpr float TOO_FAR_ENTRY_CM  = 80.0f;  // max distance considered "sitting"
-constexpr uint8_t PRES_CONFIRM_TICKS = 4;   // ticks to confirm presence
-constexpr uint16_t ABS_CONFIRM_TICKS = 120; // ticks to confirm absence
+Sketch size: 12.9 KB of flash memory, 464 bytes of RAM.
+
+---
+
+## Operation
+
+### Display without a reminder
+
+The display shows three values in sequence. The position of the decimal point shows the mode.
+
+| Point position | Value | Time |
+|----------------|-------|------|
+| Digit 2 | Distance spread (standard deviation), mm | 3 s |
+| Digit 3 | Distance, cm. `----` = no echo | 3 s |
+| Digit 4 | Time of the session, minutes | 5 s |
+
+### Reminders
+
+| No. | Name | Start condition | Break time | Sound |
+|-----|------|-----------------|------------|-------|
+| 1 | LOOK20 | Each 20 minutes of a session | 20 s | 1 short |
+| 2 | MICRO | Each 45 minutes of a session | 2 min | 2 short |
+| 3 | ACTIVE | Each 90 minutes of a session | 5 min | 3 short |
+| 4 | LONG1 | 3 hours of sitting in the day | 15 min | 1 long, 1 short |
+| 5 | LONG2 | 6 hours of sitting in the day | 15 min | 1 long, 2 short |
+| 6 | LIMIT | 8 hours of sitting in the day | 1 min | 3 long |
+
+Each reminder has three stages:
+
+1. The buzzer plays the sound. The display shows the reminder number for 2 seconds.
+2. The display counts down 5 seconds. Use this time to prepare.
+3. The display counts down the break time. The format is `M.SS` for one minute or more.
+
+Two short sounds tell you that the break is completed.
+
+Rules:
+
+- When a reminder ends, the intervals of this reminder and of all reminders with a smaller number start again.
+- A reminder does not start if a reminder with a larger number will start in less than 10 minutes.
+- If you go away from the desk, the device stops the reminder. A new session starts when you come back.
+
+### Button
+
+| Action | Result |
+|--------|--------|
+| Short push during a reminder | The reminder stops |
+| Short push without a reminder | No new reminders for 5 minutes |
+| Long push (1.5 s) | The session time and the reminder intervals go back to zero |
+
+One short click confirms a short push. Three clicks confirm a long push.
+
+---
+
+## Settings
+
+All settings are in `Config.h`. Change only this file.
+
+| Setting | Default | Function |
+|---------|---------|----------|
+| `ENTRY_STDDEV_MM` | 15.0 | Spread that shows a person (entry) |
+| `CALM_STDDEV_MM` | 3.0 | Spread that shows a scene without motion (exit) |
+| `ENTRY_MAX_DISTANCE_MM` | 800 | Maximum distance for entry |
+| `EXIT_FAR_DELTA_MM` | 300 | Distance increase that shows an empty chair |
+| `ENTRY_CONFIRM_MS` | 1000 | Time to confirm entry |
+| `EXIT_CALM_CONFIRM_MS` | 30000 | Time to confirm exit `calm` |
+| `EXIT_FAR_CONFIRM_MS` | 15000 | Time to confirm exit `far` |
+| `PIR_ENTRY_WINDOW_MS` | 10000 | Maximum age of PIR motion for entry |
+| `PIR_EXIT_IDLE_MS` | 30000 | Minimum time without PIR motion for exit |
+| `DAY_RESET_ABSENCE_MS` | 6 h | Absence time that starts a new day |
+| `ENABLE_REMINDERS` | 1 | 0 = no reminders |
+| `ENABLE_TELEMETRY` | 1 | 0 = no `T` lines in the log |
+| `ENABLE_WATCHDOG` | 0 | 1 = watchdog timer. Use only with the Optiboot bootloader |
+| `RESTORE_TOTAL_ON_BOOT` | 1 | 0 = each power-on starts a new day |
+
+---
+
+## Serial log
+
+Speed: 115200 baud. Lines that start with `#` are comments.
+
+### Telemetry line (each 5 seconds)
+
 ```
+T,uptime_s,present,sd_raw_mm,sd_mm,mean_mm,base_mm,pir_idle_s,miss_ticks,session_min,total_min
+T,125,1,7.4,6.9,512,508,3,0,2,37
+```
+
+| Field | Meaning |
+|-------|---------|
+| `uptime_s` | Time after power-on, seconds |
+| `present` | 1 = presence, 0 = absence |
+| `sd_raw_mm` | Spread of the last 20 distance samples, mm |
+| `sd_mm` | Spread after the median filter, mm. The detector uses this value |
+| `mean_mm` | Mean distance, mm |
+| `base_mm` | Reference distance of the session, mm. 0 = absence |
+| `pir_idle_s` | Time after the last PIR motion, seconds. 16383 = no motion until now |
+| `miss_ticks` | Number of sensor ticks (250 ms) without echo |
+| `session_min` | Sitting time of the session, minutes |
+| `total_min` | Sitting time of the day, minutes |
+
+### Event line
+
+```
+E,uptime_s,event[,data]
+```
+
+| Event | Data | Meaning |
+|-------|------|---------|
+| `ENTER` | `US`, `PIR` or `US+PIR`, then mean distance in mm | Presence starts |
+| `LEAVE` | `calm`, `far` or `miss` | Presence stops. The data shows the cause |
+| `REMIND` | Reminder number | A reminder starts |
+| `REMIND_END` | | The break is completed |
+| `DISMISS` | | Short push during a reminder |
+| `SNOOZE` | | Short push without a reminder |
+| `RESET` | | Long push |
+| `DAY_RESET` | | A new day starts |
+
+---
+
+## Threshold adjustment
+
+Do this procedure after the first installation and after you move the device.
+
+1. Record the log for 5 minutes with an empty chair. Do not move near the device.
+2. Record the log for 5 minutes while you sit and do not move (for example, read).
+3. Record the log for 5 minutes while you work.
+4. Find the largest `sd_mm` of step 1. Call it `E`.
+5. Find the typical `sd_mm` of step 2 (`S`) and of step 3 (`W`).
+6. Set `CALM_STDDEV_MM` to a value larger than `E` and smaller than `S`.
+7. Set `ENTRY_STDDEV_MM` to a value larger than `E` and smaller than `W`.
+8. If `E` is not smaller than `S`, the spread cannot find the difference. Then the `far` exit and the PIR sensor do the work. Make sure that `mean_mm` of the empty chair is more than `EXIT_FAR_DELTA_MM` larger than `mean_mm` of the person.
 
 ---
 
 ## Troubleshooting
 
-### Device not detecting presence
-- Check serial output: `PIR_RAW=` toggles 0/1.
-- Verify variance `v=` increases when moving (>1.5).
-- Ensure distance `m=` is reasonable (30–100 cm).
+| Symptom | Possible cause | Solution |
+|---------|----------------|----------|
+| No `ENTER` event | `mean_mm` is larger than `ENTRY_MAX_DISTANCE_MM` | Move the device nearer or increase the setting |
+| No `ENTER` event | `sd_mm` stays below `ENTRY_STDDEV_MM` and `pir_idle_s` does not go to 0 | Decrease `ENTRY_STDDEV_MM`. Examine the PIR sensor |
+| `LEAVE,calm` while you sit | You did not move and the PIR sensor found no motion | Increase `EXIT_CALM_CONFIRM_MS` or decrease `CALM_STDDEV_MM` |
+| No `LEAVE` event after you go away | `sd_mm` of the empty chair is larger than `CALM_STDDEV_MM` | Increase `CALM_STDDEV_MM` |
+| `ENTER` when a person walks near the desk | The PIR sensor found motion and the chair is in range | Decrease `ENTRY_MAX_DISTANCE_MM` |
+| Display shows `----` | No echo | Examine the HC-SR04 wiring and the target distance |
+| Sitting time of the day is wrong after power-on | The device restored the value from EEPROM | Set `RESTORE_TOTAL_ON_BOOT` to 0 if you switch the device off each night |
 
-### False exits
-- Increase `ABS_CONFIRM_TICKS` (default 120 = 30 s).
-- Decrease `ABS_VARIANCE_THR` (default 0.3).
-
-### False entries from people passing by
-- Decrease `TOO_FAR_ENTRY_CM` (default 80 cm).
-- Increase `PRES_CONFIRM_TICKS` (default 4).
-
-### EEPROM corruption
-- Device recovers automatically using wear-leveling (8 slots).
-- To manually reset: reflash with `EEPROM.write(0, 0xFF)`.
+Note: The Arduino Nano restarts when you open the serial monitor. The device restores the sitting time of the day from EEPROM. You can lose a maximum of 10 minutes.
 
 ---
 
-## Serial Monitor Output
-Connect at **115200 baud**:
-```
-=== PM v1.0 ===
-FINAL PRODUCTION
-- Fully non-blocking
-- Safe overflow handling
-Load slot=3 seq=142
+## Source files
 
-D:1 v=2.3 m=45 base=43 PIR=12s sit=15 total=180
-PIR_RAW=1 idle=5
-PRES-US @45
-REMIND:1
-REMIND:END
-ABS:calm+PIR
-```
-**Legend**:
-- `D:1` — presence detected (0 = absent)
-- `v=2.3` — variance (movement)
-- `m=45` — current distance (cm)
-- `base=43` — baseline distance
-- `PIR=12s` — PIR idle time
-- `sit=15` — current session (min)
-- `total=180` — total today (min)
+| File | Function |
+|------|----------|
+| `PresenceMonitor.ino` | Tasks, `setup()` and `loop()` |
+| `Config.h` | Settings and pins |
+| `Ultrasonic.h` | HC-SR04 driver (echo capture with an interrupt) |
+| `Presence.h` | Distance statistics, PIR sensor, presence detector, sitting time |
+| `Reminders.h` | Reminder logic |
+| `Beeper.h` | Sound patterns |
+| `Button.h` | Button with debounce |
+| `Display.h` | Display driver (timer interrupt) |
+| `Storage.h` | EEPROM storage: 8 slots in a ring, sequence number, CRC-8 |
 
----
+Source comments are in Simplified Technical Russian.
 
-## EEPROM
-Circular buffer of 8 slots:
-```cpp
-struct EEPROMRecord {
-  magic, version, seq,
-  dayStartMs, totalSitTodayMs,
-  crc
-};
-```
-Stored only when `totalSitTodayMs` changes.
-
----
-
-## Extending
-- Add new reminder types → expand `RemindType` + pattern table.
-- Add settings mode → store threshold tuning struct.
-- Optional watchdog for hardening.
-
----
-
-## Serial Diagnostics
-- `D:` line every 30 s  
-- `PIR_RAW=` every 5 s  
-- `REMIND:END` on completion  
-- `ABS:*` reasons on exit
-
----
-
-## Versioning
-Use semantic versioning + suffix: `MAJOR.MINOR.Polish[-tag]`.  
-Current: `1.0`.
-
----
-
-## Safety Notes
-- Ultrasonic sensors can be noisy with reflective surfaces.  
-- Validate baseline if variance stays abnormally high.
-
----
-
-## License
-MIT License — see LICENSE file
+Version format: `MAJOR.MINOR.PATCH`.
 
 ---
 
 ## Contributing
-Contributions are welcome! Please:
-1. Fork the repository.
-2. Create a feature branch (`git checkout -b feature/amazing-feature`).
-3. Commit your changes (`git commit -m 'Add amazing feature'`).
-4. Push to the branch (`git push origin feature/amazing-feature`).
-5. Open a Pull Request.
 
----
+Contributions are welcome. Create a feature branch and open a pull request.
+
+## License
+
+MIT License. Refer to the `LICENSE` file.
 
 ## Acknowledgments
-- **20-20-20 rule** — American Optometric Association  
-- **Welford's algorithm** — online variance calculation  
-- **Arduino community** — libraries and support
 
-![Version](https://img.shields.io/badge/version-1.0-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Arduino](https://img.shields.io/badge/arduino-compatible-brightgreen)
+- The 20-20-20 rule — American Optometric Association
+- The Arduino community
