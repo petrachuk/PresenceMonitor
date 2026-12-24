@@ -223,17 +223,20 @@ public:
 
     const bool exitAllowed = pirIdle && ((now - entryMs_) >= MIN_PRESENCE_LOCK_MS);
     const bool isCalm = (stddevMm_ <= CALM_STDDEV_MM);
+    // Дальше этого расстояния человек сидеть не может (то же правило,
+    // что для входа). Такое расстояние не изменяет опорное расстояние.
+    const bool isOutOfRange = (meanMm > ENTRY_MAX_DISTANCE_MM);
 
     // В момент входа окно содержит также измерения пустого места.
     // Когда окно полностью обновилось, записать опорное расстояние заново.
     if (settleTicks_ > 0) {
       settleTicks_--;
       if (settleTicks_ == 0) seatedMeanMm_ = meanMm;
-    } else if (isCalm) {
+    } else if (isCalm && !isOutOfRange) {
       adaptSeatedMean(meanMm, now);
     }
 
-    const bool isFar = (meanMm - seatedMeanMm_) > EXIT_FAR_DELTA_MM;
+    const bool isFar = isOutOfRange || ((meanMm - seatedMeanMm_) > EXIT_FAR_DELTA_MM);
     if (countTowards(farTicks_, isFar && exitAllowed, EXIT_FAR_TICKS)) {
       leave(F("far"), now);
       return PresenceEvent::LEFT;

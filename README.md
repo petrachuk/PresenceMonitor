@@ -145,8 +145,8 @@ All settings are in `Config.h`. Change only this file.
 |---------|---------|----------|
 | `ENTRY_STDDEV_MM` | 15.0 | Spread that shows a person (entry) |
 | `CALM_STDDEV_MM` | 3.0 | Spread that shows a scene without motion (exit) |
-| `ENTRY_MAX_DISTANCE_MM` | 800 | Maximum distance for entry |
-| `EXIT_FAR_DELTA_MM` | 300 | Distance increase that shows an empty chair |
+| `ENTRY_MAX_DISTANCE_MM` | 800 | Maximum distance of a person. A larger distance prevents entry and starts exit `far` |
+| `EXIT_FAR_DELTA_MM` | 300 | Distance increase that also starts exit `far` |
 | `ENTRY_CONFIRM_MS` | 1000 | Time to confirm entry |
 | `EXIT_CALM_CONFIRM_MS` | 30000 | Time to confirm exit `calm` |
 | `EXIT_FAR_CONFIRM_MS` | 15000 | Time to confirm exit `far` |

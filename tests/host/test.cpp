@@ -72,6 +72,13 @@ void testPresence(uint32_t start){
     s.run(120000,950,6,false); printf("   far log: %s leaves=%d sd=%.1f mean=%.0f base=%.0f pir=%u\n",g_log.c_str(),s.leaves,s.det.stddevMm(),s.det.meanMm(),s.det.seatedMeanMm(),s.pir.idleTicks()); CHECK(s.leaves==1); CHECK(g_log.find("LEAVE,far")!=std::string::npos);
     s.run(600000,950,6,false); CHECK(s.enters==1);
   }
+  { // leaves, scene at 85 cm (above range), delta < 300, noise above calm threshold -> "far"
+    g_log.clear(); Sim s(start); s.run(20000,850,4,false);
+    s.run(5000,600,30,true); CHECK(s.enters==1);
+    s.run(600000,600,8,false,20000); CHECK(s.leaves==0);
+    s.run(120000,850,4.5,false); CHECK(s.leaves==1); CHECK(g_log.find("LEAVE,far")!=std::string::npos);
+    s.run(600000,850,4.5,false); CHECK(s.enters==1);
+  }
   { // leaves, open room: no echo -> "miss", and no flapping afterwards
     g_log.clear(); Sim s(start); s.run(20000,-1,0,false); CHECK(s.enters==0);
     s.run(1000,500,30,true); s.run(5000,500,30,true); CHECK(s.enters==1);
