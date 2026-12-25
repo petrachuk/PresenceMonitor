@@ -96,7 +96,14 @@ void testReminders(uint32_t start){
   printf("-- reminders, start=%u\n",start);
   Sim s(start); s.run(5000,500,30,true); CHECK(s.enters==1);
   uint32_t t0=s.now;
-  s.run(9UL*3600000UL,500,30,false,20000);
+  // every minute: remember the predicted time of the next reminder
+  std::vector<std::pair<uint32_t,uint32_t>> predictions; // (sample time, predicted start)
+  for(int minute=0;minute<9*60;minute++){ s.run(60000,500,30,false,20000);
+    if(s.rem.active()==RemindType::NONE){ uint32_t d=s.rem.msToNext(s.clock.totalMs(),s.now);
+      if(d!=ReminderManager::NO_REMINDER) predictions.push_back({s.now,s.now+d}); } }
+  { int checked=0; double worst=0;
+    for(auto&p:predictions){ for(auto&r:s.reminds){ if((int32_t)(r.first-p.first)>0){ double err=std::fabs((double)(int32_t)(r.first-p.second))/1000.0; if(err>worst) worst=err; CHECK(err<=1.0); checked++; break; } } }
+    printf("   msToNext: %d predictions checked, worst error %.2f s\n",checked,worst); CHECK(checked>300); }
   CHECK(s.leaves==0);
   for(auto&r:s.reminds) printf("   %6.1f min: type %d\n",(r.first-t0)/60000.0,r.second);
   // no two reminders closer than 15 min, except milestones

@@ -25,6 +25,24 @@
 // 1 = напоминания включены. 0 = устройство только считает время.
 #define ENABLE_REMINDERS 1
 
+// Тип дисплея:
+//   DISPLAY_7SEG    — 4-разрядный 7-сегментный дисплей 3461BS (Display.h);
+//   DISPLAY_LCD1602 — текстовый экран 1602A, 2 строки по 16 знаков (Lcd.h).
+// Оба дисплея используют выводы D2…D13. Подключайте только один.
+#define DISPLAY_7SEG 1
+#define DISPLAY_LCD1602 2
+#define DISPLAY_TYPE DISPLAY_7SEG
+
+// Только для DISPLAY_LCD1602. 1 = вторая строка показывает также
+// расстояние и разброс. Используйте, чтобы настроить пороги.
+#define LCD_SHOW_SENSORS 1
+
+// Только для DISPLAY_7SEG.
+// 1 = дисплей установлен с поворотом на 180°. Прошивка поворачивает
+// цифры, и они читаются обычно. Точка режима находится сверху слева
+// от разряда. 0 = обычная установка, точка внизу справа от разряда.
+#define DISPLAY_ROTATED 1
+
 // 1 = устройство печатает строку телеметрии каждые TELEMETRY_MS.
 // Используйте телеметрию, чтобы настроить пороги.
 #define ENABLE_TELEMETRY 1
@@ -44,13 +62,63 @@
 
 /* ==================== ВЫВОДЫ ==================== */
 // Не изменяйте выводы без изменения схемы.
-// Выводы дисплея (D2–D13) заданы в файле Display.h.
+// Номера выводов Arduino Uno и Arduino Nano одинаковы.
+//
+// План выводов для DISPLAY_LCD1602 (вариант для печатной платы):
+//   D0, D1   — USB (журнал). Не используйте.
+//   D2       — датчик движения AM312.
+//   D3       — резерв (прерывание INT1, например выход радара).
+//   D4…D9    — экран 1602A: RS, E, D4…D7. На плате Nano эти выводы
+//              расположены подряд, в том же порядке, что на экране.
+//   D10      — подсветка экрана (вывод с ШИМ).
+//   D11…D13  — резерв (шина SPI; к D13 подключён светодиод платы).
+//   A0…A3    — пьезоизлучатель, TRIG, ECHO, кнопка.
+//   A4, A5   — резерв (шина I2C).
+//   A6, A7   — резерв. Только Nano, только аналоговый вход.
+//
+// Для DISPLAY_7SEG дисплей 3461BS использует D2…D13 (смотрите Display.h).
+// Поэтому датчик движения подключён к A5.
+
+// Выводы экрана 1602A (только для DISPLAY_LCD1602).
+constexpr uint8_t LCD_RS_PIN = 4;
+constexpr uint8_t LCD_E_PIN = 5;
+constexpr uint8_t LCD_D4_PIN = 6;
+constexpr uint8_t LCD_D5_PIN = 7;
+constexpr uint8_t LCD_D6_PIN = 8;
+constexpr uint8_t LCD_D7_PIN = 9;
+// Подсветка: HIGH = включена. Подключайте подсветку через транзистор.
+constexpr uint8_t LCD_BACKLIGHT_PIN = 10;
 
 constexpr uint8_t BUZZER_PIN = A0;  // Пассивный пьезоизлучатель
 constexpr uint8_t TRIG_PIN = A1;    // HC-SR04 TRIG
 constexpr uint8_t ECHO_PIN = A2;    // HC-SR04 ECHO (прерывание PCINT10)
 constexpr uint8_t BUTTON_PIN = A3;  // Кнопка на GND (внутренняя подтяжка)
-constexpr uint8_t PIR_PIN = A5;     // AM312, HIGH = движение
+
+// Датчик движения AM312.
+#if DISPLAY_TYPE == DISPLAY_LCD1602
+constexpr uint8_t PIR_PIN = 2;
+#else
+constexpr uint8_t PIR_PIN = A5;
+#endif
+// Уровень на выводе PIR_PIN, когда есть движение.
+// HIGH — выход AM312 подключён прямо к выводу.
+// LOW  — между датчиком и выводом стоит транзистор NPN (инвертор уровня).
+//        Прошивка включает внутреннюю подтяжку вывода.
+constexpr uint8_t PIR_ACTIVE_LEVEL = HIGH;
+
+#if DISPLAY_TYPE == DISPLAY_LCD1602
+// Проверка: один вывод не назначен двум функциям.
+constexpr uint8_t USED_PINS[] = {
+  LCD_RS_PIN, LCD_E_PIN, LCD_D4_PIN, LCD_D5_PIN, LCD_D6_PIN, LCD_D7_PIN,
+  LCD_BACKLIGHT_PIN, BUZZER_PIN, TRIG_PIN, ECHO_PIN, BUTTON_PIN, PIR_PIN
+};
+constexpr bool pinsAreUnique(uint8_t first = 0, uint8_t second = 1) {
+  return (first >= sizeof(USED_PINS) - 1) ? true
+       : (second >= sizeof(USED_PINS)) ? pinsAreUnique(first + 1, first + 2)
+       : (USED_PINS[first] != USED_PINS[second]) && pinsAreUnique(first, second + 1);
+}
+static_assert(pinsAreUnique(), "One pin has two functions. Examine the pin settings");
+#endif
 
 /* ==================== ТАКТ ДАТЧИКОВ ==================== */
 
@@ -166,6 +234,7 @@ constexpr uint32_t LONG_PRESS_MS = 1500UL;
 constexpr uint32_t DISPLAY_REFRESH_MS = 100UL;        // Обновление значения
 constexpr uint32_t DISPLAY_SWITCH_MS = 3000UL;        // Показ разброса и расстояния
 constexpr uint32_t DISPLAY_SESSION_MS = 5000UL;       // Показ времени сеанса
+constexpr uint32_t LCD_PAGE_MS = 4000UL;              // 1602A: смена второй строки
 constexpr uint32_t TELEMETRY_MS = 5000UL;             // Период телеметрии
 constexpr uint32_t SERIAL_BAUD = 115200UL;
 

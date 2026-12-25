@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 #include <string>
+#include <algorithm>
+using std::min; using std::max;
 #define PROGMEM
 #define F(x) (reinterpret_cast<const __FlashStringHelper*>(x))
 #define __attribute__(x)

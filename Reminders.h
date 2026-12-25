@@ -202,9 +202,54 @@ public:
     return (uint16_t)((phaseEndMs - elapsedMs + 999UL) / 1000UL);
   }
 
+  // Время до следующего напоминания, если человек продолжает сидеть.
+  // Функция повторяет правила функции check(). NO_REMINDER = напоминаний
+  // больше нет.
+  static constexpr uint32_t NO_REMINDER = 0xFFFFFFFFUL;
+
+  uint32_t msToNext(uint32_t totalSitMs, uint32_t now) const {
+    // Напоминания по времени за день.
+    uint32_t milestoneMs = NO_REMINDER;
+    if (!limitDone_) milestoneMs = min(milestoneMs, remainingMs(LIMIT_TOTAL_MS, totalSitMs));
+    if (!long2Done_) milestoneMs = min(milestoneMs, remainingMs(LONG2_TOTAL_MS, totalSitMs));
+    if (!long1Done_) milestoneMs = min(milestoneMs, remainingMs(LONG1_TOTAL_MS, totalSitMs));
+
+    // Периодические напоминания. Правило объединения отменяет
+    // напоминание, если старшее начнётся в течение REMIND_MERGE_WINDOW_MS.
+    const uint32_t activeMs = remainingMs(ACTIVE_INTERVAL_MS, now - lastActiveMs_);
+    const uint32_t microMs = remainingMs(MICRO_INTERVAL_MS, now - lastMicroMs_);
+    const uint32_t lookMs = remainingMs(LOOK_INTERVAL_MS, now - lastLookMs_);
+
+    uint32_t nextMs = milestoneMs;
+    if (isBefore(activeMs, milestoneMs)) {
+      nextMs = min(nextMs, activeMs);
+    }
+    if (isBefore(microMs, milestoneMs) && isBefore(microMs, activeMs)) {
+      nextMs = min(nextMs, microMs);
+    }
+    if (isBefore(lookMs, milestoneMs) && isBefore(lookMs, activeMs) && isBefore(lookMs, microMs)) {
+      nextMs = min(nextMs, lookMs);
+    }
+
+    if (snoozed_ && nextMs != NO_REMINDER) {
+      nextMs = max(nextMs, remainingMs(SNOOZE_MS, now - snoozeStartMs_));
+    }
+    return nextMs;
+  }
+
 private:
   // Время от начала напоминания до начала отсчёта перерыва.
   static constexpr uint32_t RUN_START_MS = TYPE_DISPLAY_MS + PREPARE_MS;
+
+  static uint32_t remainingMs(uint32_t limitMs, uint32_t elapsedMs) {
+    return (elapsedMs >= limitMs) ? 0 : (limitMs - elapsedMs);
+  }
+
+  // true = напоминание со временем timeMs не отменено старшим
+  // напоминанием со временем seniorMs.
+  static bool isBefore(uint32_t timeMs, uint32_t seniorMs) {
+    return (seniorMs == NO_REMINDER) || ((timeMs + REMIND_MERGE_WINDOW_MS) < seniorMs);
+  }
 
   static uint32_t durationOf(RemindType type) {
     switch (type) {

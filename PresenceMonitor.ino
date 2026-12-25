@@ -8,7 +8,8 @@
 
   Аппаратная часть:
     Arduino Nano / Uno (ATmega328P), HC-SR04, AM312 (PIR),
-    4-разрядный 7-сегментный дисплей 3461BS (общий анод),
+    дисплей: 4-разрядный 7-сегментный 3461BS (общий анод)
+    или текстовый экран 1602A (настройка DISPLAY_TYPE),
     пассивный пьезоизлучатель, кнопка.
 
   Файлы:
@@ -18,7 +19,8 @@
     Reminders.h  — напоминания о перерывах.
     Beeper.h     — звуковые сигналы.
     Button.h     — кнопка.
-    Display.h    — 7-сегментный дисплей.
+    Display.h    — 7-сегментный дисплей 3461BS.
+    Lcd.h        — текстовый экран 1602A.
     Storage.h    — хранение данных в EEPROM.
 
   Архитектура:
@@ -27,13 +29,19 @@
     Это выражение верно также после переполнения millis() и micros().
 
     Прерывания:
-      TIMER0_COMPA — развёртка дисплея (Display.h);
+      TIMER0_COMPA — развёртка дисплея 3461BS (Display.h);
       PCINT1       — измерение эха HC-SR04 (Ultrasonic.h).
 
-  Дисплей без напоминания (точка показывает режим):
+  Дисплей 3461BS без напоминания (точка показывает режим):
     точка во 2-м разряде — разброс расстояния, мм;
     точка в 3-м разряде  — расстояние, см ("----" = нет эха);
     точка в 4-м разряде  — время текущего сеанса, минуты.
+
+  Экран 1602A без напоминания:
+    строка 1 — время сеанса;
+    строка 2 — по очереди: время за день, время до напоминания,
+               расстояние и разброс (настройка LCD_SHOW_SENSORS).
+    Подсветка выключена, когда человека нет.
 
   Кнопка:
     короткое нажатие — отклонить напоминание. Если напоминания нет —
@@ -49,7 +57,11 @@
 #include "Config.h"
 #include "Beeper.h"
 #include "Button.h"
+#if DISPLAY_TYPE == DISPLAY_LCD1602
+#include "Lcd.h"
+#else
 #include "Display.h"
+#endif
 #include "Presence.h"
 #include "Storage.h"
 #include "Ultrasonic.h"
@@ -64,7 +76,11 @@ PirSensor g_pir;
 PresenceDetector g_presence;
 SitClock g_sitClock;
 Storage g_storage;
+#if DISPLAY_TYPE == DISPLAY_LCD1602
+LcdDisplay g_display;
+#else
 Display g_display;
+#endif
 Button g_button;
 Beeper g_beeper;
 #if ENABLE_REMINDERS
@@ -175,6 +191,9 @@ void buttonTask(uint32_t now) {
   g_beeper.play(Sound::CLICK, now);
 }
 
+/* ---------- Дисплей 3461BS ---------- */
+#if DISPLAY_TYPE == DISPLAY_7SEG
+
 #if ENABLE_REMINDERS
 // Показывает текущий этап напоминания.
 void showReminder(uint32_t now) {
@@ -230,10 +249,136 @@ void showStatus(uint32_t now) {
   }
 }
 
+#else
+/* ---------- Экран 1602A ---------- */
+
+// Буфер одной строки экрана: 16 знаков и конец строки.
+typedef char LcdLine[LcdDisplay::COLUMNS + 1];
+
+// Записывает в строку название и время "Ч:ММ" (или "М:СС") справа.
+void formatClockLine(LcdLine& line, PGM_P label, uint32_t major, uint8_t minor) {
+  snprintf_P(line, sizeof(line), PSTR("%-10S%3lu:%02u"), label, (unsigned long)major, minor);
+}
+
+#if ENABLE_REMINDERS
+// Показывает название напоминания и отсчёт времени.
+void showReminder(uint32_t now) {
+  static const char NAME_LOOK20[] PROGMEM = "Look far away";
+  static const char NAME_MICRO[] PROGMEM = "Short break";
+  static const char NAME_ACTIVE[] PROGMEM = "Active break";
+  static const char NAME_LONG1[] PROGMEM = "Long break (3 h)";
+  static const char NAME_LONG2[] PROGMEM = "Long break (6 h)";
+  static const char NAME_LIMIT[] PROGMEM = "Day limit 8 h";
+  static const char* const NAMES[] PROGMEM = {
+    NAME_LOOK20, NAME_MICRO, NAME_ACTIVE, NAME_LONG1, NAME_LONG2, NAME_LIMIT
+  };
+
+  LcdLine line;
+  const uint8_t index = (uint8_t)g_reminders.active() - (uint8_t)RemindType::LOOK20;
+  strncpy_P(line, (PGM_P)pgm_read_ptr(&NAMES[index]), sizeof(line) - 1);
+  line[sizeof(line) - 1] = '\0';
+  g_display.showLine(0, line);
+
+  uint16_t secondsLeft = g_reminders.phaseSecondsLeft(now);
+  switch (g_reminders.phase(now)) {
+    case RemindPhase::SHOW_TYPE:
+      // Этапы SHOW_TYPE и PREPARE вместе: один отсчёт до начала перерыва.
+      secondsLeft += (uint16_t)(PREPARE_MS / 1000UL);
+      // fallthrough
+    case RemindPhase::PREPARE:
+      snprintf_P(line, sizeof(line), PSTR("Starts in %4u s"), secondsLeft);
+      break;
+    default:  // RUN
+      formatClockLine(line, PSTR("Time left"), secondsLeft / 60, (uint8_t)(secondsLeft % 60));
+      break;
+  }
+  g_display.showLine(1, line);
+}
+#endif
+
+// Строка 1: время сеанса. Строка 2: страницы по очереди.
+void showStatus(uint32_t now) {
+  enum class Page : uint8_t {
+    TODAY,
+#if ENABLE_REMINDERS
+    NEXT_REMINDER,
+#endif
+#if LCD_SHOW_SENSORS
+    SENSORS,
+#endif
+    COUNT
+  };
+  static Page page = Page::TODAY;
+  static uint32_t lastSwitchMs = 0;
+
+  if ((now - lastSwitchMs) >= LCD_PAGE_MS) {
+    lastSwitchMs = now;
+    page = (Page)(((uint8_t)page + 1) % (uint8_t)Page::COUNT);
+  }
+
+  const bool present = g_presence.isPresent();
+  LcdLine line;
+
+  if (present) {
+    const uint32_t sessionMin = g_sitClock.sessionMs() / MINUTE_MS;
+    formatClockLine(line, PSTR("Session"), sessionMin / 60, (uint8_t)(sessionMin % 60));
+  } else {
+    strcpy_P(line, PSTR("Away"));
+  }
+  g_display.showLine(0, line);
+
+  Page shownPage = page;
+#if ENABLE_REMINDERS
+  // Когда человека нет, время до напоминания не имеет смысла.
+  if (!present && shownPage == Page::NEXT_REMINDER) shownPage = Page::TODAY;
+#endif
+
+  switch (shownPage) {
+#if ENABLE_REMINDERS
+    case Page::NEXT_REMINDER: {
+      const uint32_t nextMs = g_reminders.msToNext(g_sitClock.totalMs(), now);
+      if (nextMs == ReminderManager::NO_REMINDER) {
+        strcpy_P(line, PSTR("Next break   ---"));
+      } else {
+        // Округление вверх: "1 m" остаётся до начала напоминания.
+        const uint32_t nextMin = (nextMs + MINUTE_MS - 1) / MINUTE_MS;
+        snprintf_P(line, sizeof(line), PSTR("Next break %3lu m"), (unsigned long)nextMin);
+      }
+      break;
+    }
+#endif
+#if LCD_SHOW_SENSORS
+    case Page::SENSORS: {
+      const int16_t distanceMm = g_ultrasonic.distanceMm();
+      const uint16_t stddevMm = (uint16_t)(g_presence.stddevMm() + 0.5f);
+      if (distanceMm < 0) {
+        snprintf_P(line, sizeof(line), PSTR("D----mm sd%4umm"), stddevMm);
+      } else {
+        snprintf_P(line, sizeof(line), PSTR("D%4dmm sd%4umm"), distanceMm, stddevMm);
+      }
+      break;
+    }
+#endif
+    default: {  // TODAY
+      const uint32_t totalMin = g_sitClock.totalMs() / MINUTE_MS;
+      formatClockLine(line, PSTR("Today"), totalMin / 60, (uint8_t)(totalMin % 60));
+      break;
+    }
+  }
+  g_display.showLine(1, line);
+}
+
+#endif  // DISPLAY_TYPE
+
 void displayTask(uint32_t now) {
   static uint32_t lastRefreshMs = 0;
   if ((now - lastRefreshMs) < DISPLAY_REFRESH_MS) return;
   lastRefreshMs = now;
+
+#if DISPLAY_TYPE == DISPLAY_LCD1602
+  // Подсветка включена, когда человек на месте.
+  g_display.setBacklight(g_presence.isPresent());
+#endif
 
 #if ENABLE_REMINDERS
   if (g_reminders.active() != RemindType::NONE) {

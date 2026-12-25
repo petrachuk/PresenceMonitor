@@ -138,7 +138,8 @@ private:
 class PirSensor {
 public:
   void begin() {
-    pinMode(PIR_PIN, INPUT);
+    // Активный уровень LOW: выход с открытым коллектором, нужна подтяжка.
+    pinMode(PIR_PIN, (PIR_ACTIVE_LEVEL == LOW) ? INPUT_PULLUP : INPUT);
   }
 
   // Вызывайте один раз в такт.
@@ -149,7 +150,7 @@ public:
       warmedUp_ = true;
     }
 
-    motion_ = (digitalRead(PIR_PIN) == HIGH);
+    motion_ = (digitalRead(PIR_PIN) == PIR_ACTIVE_LEVEL);
     if (motion_) {
       idleTicks_ = 0;
     } else if (idleTicks_ < NEVER) {

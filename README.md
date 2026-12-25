@@ -46,7 +46,7 @@ This document uses Simplified Technical English (ASD-STE100) rules.
 | A1 | HC-SR04 TRIG | 10 µs pulse |
 | A2 | HC-SR04 ECHO | Pin-change interrupt PCINT10 |
 | A3 | Button | Internal pull-up. Pushed = LOW |
-| A5 | AM312 output | HIGH = motion |
+| A5 | AM312 output | HIGH = motion. With the 1602A screen: pin D2 |
 | D2…D9 | Segments A, B, C, D, E, F, G, DP | ON = LOW |
 | D10…D13 | Digits 1…4 (anodes) | ON = HIGH |
 
@@ -76,6 +76,44 @@ Do not change the pins. The display driver and the echo interrupt use these pins
 
 ---
 
+### 1602A screen (as an alternative to the 3461BS display)
+
+The firmware can use a 1602A text screen (HD44780, 2 lines of 16 characters, no I2C adapter). Set `DISPLAY_TYPE` to `DISPLAY_LCD1602` in `Config.h`. Disconnect the 3461BS display: the two displays use the same pins D2 to D13.
+
+| 1602A pin | Name | Connection |
+|-----------|------|------------|
+| 1 | VSS | GND |
+| 2 | VDD | 5 V |
+| 3 | V0 (contrast) | Center pin of a 10 kΩ variable resistor between 5 V and GND |
+| 4 | RS | D4 |
+| 5 | RW | GND |
+| 6 | E | D5 |
+| 7 to 10 | D0 to D3 | Not connected |
+| 11 to 14 | D4 to D7 | D6, D7, D8, D9 |
+| 15 | A (backlight +) | 5 V through a 100 Ω to 220 Ω resistor |
+| 16 | K (backlight −) | Collector of an NPN transistor. Emitter to GND. Base to D10 through 1 kΩ |
+
+With the 1602A screen, connect the AM312 output to pin **D2** (not A5). Then pins A4 and A5 stay free for the I2C bus.
+
+**CAUTION:** Do not connect the backlight directly to pin D10. The backlight current can be more than 20 mA. For the first test, connect pin 16 to GND: the backlight is always on.
+
+If you see no characters, turn the contrast resistor.
+
+Pins D3, D11, D12, D13, A4 and A5 stay free. Arduino Nano also has the analog inputs A6 and A7.
+
+Screen without a reminder:
+
+| Line | Text | Value |
+|------|------|-------|
+| 1 | `Session     0:42` | Time of the session, hours and minutes. `Away` = no person |
+| 2 | `Today       3:15` | Sitting time of the day |
+| 2 | `Next break  18 m` | Time to the next reminder |
+| 2 | `D 573mm sd  12mm` | Distance and spread (`LCD_SHOW_SENSORS` = 1). `D----` = no echo |
+
+Line 2 changes each 4 seconds. The backlight is off when there is no person.
+
+Screen during a reminder: line 1 shows the name (`Look far away`, `Short break`, `Active break`, `Long break (3 h)`, `Long break (6 h)`, `Day limit 8 h`). Line 2 shows the countdown: `Starts in    5 s`, then `Time left   1:59`.
+
 ## Installation
 
 1. Open `PresenceMonitor.ino` in the Arduino IDE. All `.h` files must be in the same folder.
@@ -92,7 +130,7 @@ Sketch size: 12.9 KB of flash memory, 464 bytes of RAM.
 
 ### Display without a reminder
 
-The display shows three values in sequence. The position of the decimal point shows the mode.
+The display shows three values in sequence. The position of the point shows the mode. The point is above the digits, on the left side of its digit (`DISPLAY_ROTATED` = 1: the display is installed with a 180° turn). If `DISPLAY_ROTATED` = 0, the point is below the digits, on the right side of its digit.
 
 | Point position | Value | Time |
 |----------------|-------|------|
@@ -157,6 +195,10 @@ All settings are in `Config.h`. Change only this file.
 | `ENABLE_TELEMETRY` | 1 | 0 = no `T` lines in the log |
 | `ENABLE_WATCHDOG` | 0 | 1 = watchdog timer. Use only with the Optiboot bootloader |
 | `RESTORE_TOTAL_ON_BOOT` | 1 | 0 = each power-on starts a new day |
+| `DISPLAY_TYPE` | `DISPLAY_7SEG` | `DISPLAY_LCD1602` = 1602A text screen |
+| `LCD_SHOW_SENSORS` | 1 | 1 = the 1602A screen also shows the distance and the spread |
+| `PIR_ACTIVE_LEVEL` | `HIGH` | `LOW` = an NPN transistor (level inverter) is between the AM312 and the pin |
+| `DISPLAY_ROTATED` | 1 | 1 = the display is installed with a 180° turn. The mode point is above the digits |
 
 ---
 
@@ -245,7 +287,8 @@ Note: The Arduino Nano restarts when you open the serial monitor. The device res
 | `Reminders.h` | Reminder logic |
 | `Beeper.h` | Sound patterns |
 | `Button.h` | Button with debounce |
-| `Display.h` | Display driver (timer interrupt) |
+| `Display.h` | 3461BS display driver (timer interrupt) |
+| `Lcd.h` | 1602A screen driver (LiquidCrystal library) |
 | `Storage.h` | EEPROM storage: 8 slots in a ring, sequence number, CRC-8 |
 | `tests/host/` | Logic test for a PC. Run `tests\host\build.bat` (MSVC compiler is necessary) |
 | `tools/serial-log.ps1` | Records the serial log to `logs/` with the computer time (PowerShell) |

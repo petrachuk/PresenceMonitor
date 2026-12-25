@@ -66,6 +66,7 @@ public:
 
   // Показывает число 0…9999 без ведущих нулей.
   // markDigit: 1…4 = включить точку в этом разряде, 0 = без точки.
+  // Разряды считаются слева направо, как их видит человек.
   void showNumber(uint16_t value, uint8_t markDigit = 0) {
     if (value > 9999) value = 9999;
 
@@ -84,7 +85,8 @@ public:
     write(glyphs, markDigit);
   }
 
-  // Показывает время в формате "ММ.СС".
+  // Показывает время в формате "ММ.СС". Точка стоит между минутами
+  // и секундами. На повёрнутом дисплее это точка разряда 3 (она слева).
   void showClock(uint8_t minutes, uint8_t seconds) {
     if (minutes > 99) minutes = 99;
     const uint8_t glyphs[display_isr::DIGIT_COUNT] = {
@@ -93,7 +95,7 @@ public:
       digitGlyph(seconds / 10),
       digitGlyph(seconds % 10)
     };
-    write(glyphs, 2);
+    write(glyphs, DISPLAY_ROTATED ? 3 : 2);
   }
 
   // Показывает "----". Используйте, когда значение неизвестно.
@@ -117,13 +119,24 @@ private:
     return pgm_read_byte(&DIGIT_GLYPHS[digit % 10]);
   }
 
+  // Поворот знака на 180°: сегменты A-D, B-E, C-F меняются местами.
+  // Сегменты G и DP остаются на месте.
+  static uint8_t rotateGlyph(uint8_t glyph) {
+    return (uint8_t)((glyph & 0b11000000) | ((glyph & 0b00000111) << 3) | ((glyph >> 3) & 0b00000111));
+  }
+
   // Запись одного байта атомарна. Прерывание может показать один кадр
   // из старых и новых разрядов. Человек этого не видит.
   static void write(const uint8_t* glyphs, uint8_t markDigit) {
     for (uint8_t i = 0; i < display_isr::DIGIT_COUNT; i++) {
       uint8_t glyph = glyphs[i];
       if (markDigit == i + 1) glyph |= GLYPH_POINT;
+#if DISPLAY_ROTATED
+      // Повёрнутый дисплей: порядок разрядов обратный.
+      display_isr::frame[display_isr::DIGIT_COUNT - 1 - i] = rotateGlyph(glyph);
+#else
       display_isr::frame[i] = glyph;
+#endif
     }
   }
 };
