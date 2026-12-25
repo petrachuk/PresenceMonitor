@@ -33,6 +33,21 @@ public:
     digitalWrite(LCD_BACKLIGHT_PIN, on ? HIGH : LOW);
   }
 
+  // Настраивает экран заново и пишет на него весь текущий текст.
+  //
+  // Причина: после короткой потери питания экран HD44780 выполняет
+  // внутренний сброс. После сброса экран работает в 8-битном режиме
+  // с одной строкой и показывает неверные знаки.
+  //
+  // ВНИМАНИЕ: функция останавливает главный цикл примерно на 65 мс.
+  void reinit() {
+    lcd_.begin(COLUMNS, ROWS);
+    for (uint8_t row = 0; row < ROWS; row++) {
+      lcd_.setCursor(0, row);
+      for (uint8_t column = 0; column < COLUMNS; column++) lcd_.write(shown_[row][column]);
+    }
+  }
+
   // Показывает текст в строке row (0 или 1). Если текст короче строки,
   // остаток строки заполняется пробелами.
   void showLine(uint8_t row, const char* text) {

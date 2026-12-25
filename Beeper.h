@@ -70,6 +70,11 @@ public:
     startStep(now);
   }
 
+  // true = сигнал сейчас звучит.
+  bool isPlaying() const {
+    return active_;
+  }
+
   void stop() {
     noTone(BUZZER_PIN);
     active_ = false;

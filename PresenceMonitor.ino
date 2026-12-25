@@ -583,6 +583,14 @@ void displayTask(uint32_t now) {
 #if DISPLAY_TYPE == DISPLAY_LCD1602
   // Подсветка включена, когда человек на месте.
   g_display.setBacklight(g_presence.isPresent() || g_bootPrompt);
+
+  // Повторная настройка экрана. Она занимает 65 мс, поэтому не делать
+  // её во время звукового сигнала: длительность тона изменится.
+  static uint32_t lastReinitMs = 0;
+  if ((now - lastReinitMs) >= LCD_REINIT_MS && !g_beeper.isPlaying()) {
+    lastReinitMs = now;
+    g_display.reinit();
+  }
 #endif
 
   if (g_bootPrompt) {
