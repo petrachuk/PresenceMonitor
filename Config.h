@@ -53,6 +53,13 @@
 // с загрузчиком Optiboot.
 #define ENABLE_WATCHDOG 0
 
+// 1 = часы реального времени DS1302 подключены (Rtc.h).
+// Новый день начинается в час DAY_START_HOUR, также после выключения
+// питания. Только для DISPLAY_LCD1602: дисплей 3461BS занимает выводы часов.
+#define ENABLE_RTC 0
+
+// Следующая настройка работает, только если часов нет или время в часах
+// не установлено.
 // 1 = после включения устройство восстанавливает время сидения из EEPROM.
 // 0 = каждое включение начинает новый день.
 // Установите 0, если устройство выключено каждую ночь.
@@ -71,7 +78,8 @@
 //   D4…D9    — экран 1602A: RS, E, D4…D7. На плате Nano эти выводы
 //              расположены подряд, в том же порядке, что на экране.
 //   D10      — подсветка экрана (вывод с ШИМ).
-//   D11…D13  — резерв (шина SPI; к D13 подключён светодиод платы).
+//   D11…D13  — часы DS1302: CE (RST), DAT, CLK. К D13 подключён светодиод
+//              платы: он мигает при обмене с часами.
 //   A0…A3    — пьезоизлучатель, TRIG, ECHO, кнопка.
 //   A4, A5   — резерв (шина I2C).
 //   A6, A7   — резерв. Только Nano, только аналоговый вход.
@@ -88,6 +96,11 @@ constexpr uint8_t LCD_D6_PIN = 8;
 constexpr uint8_t LCD_D7_PIN = 9;
 // Подсветка: HIGH = включена. Подключайте подсветку через транзистор.
 constexpr uint8_t LCD_BACKLIGHT_PIN = 10;
+
+// Выводы часов DS1302 (только для ENABLE_RTC).
+constexpr uint8_t RTC_CE_PIN = 11;   // Вывод RST модуля
+constexpr uint8_t RTC_DAT_PIN = 12;  // Вывод DAT модуля
+constexpr uint8_t RTC_CLK_PIN = 13;  // Вывод CLK модуля
 
 constexpr uint8_t BUZZER_PIN = A0;  // Пассивный пьезоизлучатель
 constexpr uint8_t TRIG_PIN = A1;    // HC-SR04 TRIG
@@ -110,7 +123,10 @@ constexpr uint8_t PIR_ACTIVE_LEVEL = HIGH;
 // Проверка: один вывод не назначен двум функциям.
 constexpr uint8_t USED_PINS[] = {
   LCD_RS_PIN, LCD_E_PIN, LCD_D4_PIN, LCD_D5_PIN, LCD_D6_PIN, LCD_D7_PIN,
-  LCD_BACKLIGHT_PIN, BUZZER_PIN, TRIG_PIN, ECHO_PIN, BUTTON_PIN, PIR_PIN
+  LCD_BACKLIGHT_PIN, BUZZER_PIN, TRIG_PIN, ECHO_PIN, BUTTON_PIN, PIR_PIN,
+#if ENABLE_RTC
+  RTC_CE_PIN, RTC_DAT_PIN, RTC_CLK_PIN,
+#endif
 };
 constexpr bool pinsAreUnique(uint8_t first = 0, uint8_t second = 1) {
   return (first >= sizeof(USED_PINS) - 1) ? true
@@ -118,6 +134,10 @@ constexpr bool pinsAreUnique(uint8_t first = 0, uint8_t second = 1) {
        : (USED_PINS[first] != USED_PINS[second]) && pinsAreUnique(first, second + 1);
 }
 static_assert(pinsAreUnique(), "One pin has two functions. Examine the pin settings");
+#endif
+
+#if ENABLE_RTC && DISPLAY_TYPE != DISPLAY_LCD1602
+#error "ENABLE_RTC needs DISPLAY_LCD1602: the 3461BS display uses the clock pins."
 #endif
 
 /* ==================== ТАКТ ДАТЧИКОВ ==================== */
@@ -182,6 +202,12 @@ constexpr uint32_t SEATED_MEAN_ADAPT_INTERVAL_MS = 30000UL;
 // Устройство не имеет часов реального времени. Новый день начинается,
 // когда отсутствие непрерывно длится это время.
 constexpr uint32_t DAY_RESET_ABSENCE_MS = 6UL * 60UL * 60UL * 1000UL;
+
+// С часами (ENABLE_RTC): новый день начинается в этот час (0…23).
+// Выберите час, когда вы не работаете.
+constexpr uint8_t DAY_START_HOUR = 4;
+// Период чтения часов.
+constexpr uint32_t RTC_POLL_MS = 10000UL;
 
 constexpr uint32_t EEPROM_SAVE_INTERVAL_MS = 600000UL;  // 10 минут
 

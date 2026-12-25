@@ -119,7 +119,10 @@ public:
   }
 
   // После включения: не повторять напоминания, время которых уже прошло.
-  void restoreDaily(uint32_t totalSitMs) {
+  // Также восстановить счётчики перерывов.
+  void restoreDaily(uint32_t totalSitMs, uint8_t offered = 0, uint8_t taken = 0) {
+    offered_ = offered;
+    taken_ = taken;
     long1Done_ = (totalSitMs >= LONG1_TOTAL_MS);
     long2Done_ = (totalSitMs >= LONG2_TOTAL_MS);
     limitDone_ = (totalSitMs >= LIMIT_TOTAL_MS);

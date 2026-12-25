@@ -380,6 +380,7 @@ public:
       return false;
     }
 
+    if (!absenceResetEnabled_) return false;
     if (absenceMs_ >= DAY_RESET_ABSENCE_MS) return false;  // День уже начат
     absenceMs_ += elapsedMs;
     if (absenceMs_ < DAY_RESET_ABSENCE_MS) return false;
@@ -394,6 +395,13 @@ public:
 
   void setTotalMs(uint32_t totalMs) {
     totalMs_ = totalMs;
+  }
+
+  // false = долгое отсутствие не начинает новый день.
+  // Используйте, когда новый день начинают часы реального времени.
+  void setAbsenceResetEnabled(bool enabled) {
+    absenceResetEnabled_ = enabled;
+    absenceMs_ = 0;
   }
 
   // Время сидения за день.
@@ -411,4 +419,5 @@ private:
   uint32_t totalMs_ = 0;
   uint32_t sessionMs_ = 0;
   uint32_t absenceMs_ = 0;
+  bool absenceResetEnabled_ = true;
 };

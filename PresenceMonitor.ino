@@ -22,6 +22,7 @@
     Display.h    — 7-сегментный дисплей 3461BS.
     Lcd.h        — текстовый экран 1602A.
     Storage.h    — хранение данных в EEPROM.
+    Rtc.h        — часы реального времени DS1302 (настройка ENABLE_RTC).
 
   Архитектура:
     Главный цикл не использует delay(). Каждая задача сама проверяет
@@ -66,6 +67,9 @@
 #include "Display.h"
 #endif
 #include "Presence.h"
+#if ENABLE_RTC
+#include "Rtc.h"
+#endif
 #include "Storage.h"
 #include "Ultrasonic.h"
 #if ENABLE_REMINDERS
@@ -86,6 +90,9 @@ Display g_display;
 #endif
 Button g_button;
 Beeper g_beeper;
+#if ENABLE_RTC
+Ds1302 g_rtc;
+#endif
 #if ENABLE_REMINDERS
 ReminderManager g_reminders(g_beeper);
 #endif
@@ -115,13 +122,30 @@ struct PageCycle {
 };
 PageCycle g_pages;
 
+// Номер текущего дня по часам реального времени (Rtc.h).
+// 0 = дата неизвестна (часов нет или время не установлено).
+uint16_t g_dayStamp = 0;
+
+// Сохраняет данные дня в EEPROM.
+void saveDay() {
+  DayData data;
+  data.totalSitMs = g_sitClock.totalMs();
+  data.dayStamp = g_dayStamp;
+#if ENABLE_REMINDERS
+  data.breaksOffered = g_reminders.breaksOffered();
+  data.breaksTaken = g_reminders.breaksTaken();
+#endif
+  g_storage.save(data);
+}
+
 // Начинает новый день: время за день и счётчики напоминаний равны нулю.
 void startNewDay(uint32_t now, const __FlashStringHelper* cause) {
+  g_bootPrompt = false;
   g_sitClock.setTotalMs(0);
 #if ENABLE_REMINDERS
   g_reminders.resetDaily();
 #endif
-  g_storage.save(0);
+  saveDay();
   logEventStart(now, F("DAY_RESET,"));
   Serial.println(cause);
 }
@@ -155,6 +179,95 @@ void printTelemetry(uint32_t now) {
 }
 #endif
 
+#if ENABLE_RTC
+/* ---------- Часы реального времени ---------- */
+
+DateTime g_clockTime;       // Последнее прочитанное время
+bool g_clockValid = false;  // false = время неизвестно
+
+void printClockTime() {
+  char text[20];
+  snprintf_P(text, sizeof(text), PSTR("%04u-%02u-%02u %02u:%02u:%02u"),
+             g_clockTime.year, g_clockTime.month, g_clockTime.day,
+             g_clockTime.hour, g_clockTime.minute, g_clockTime.second);
+  Serial.println(text);
+}
+
+// Читает часы. Если время известно, новый день начинают часы.
+// Если время неизвестно, новый день начинает долгое отсутствие.
+void readClock() {
+  const bool valid = g_rtc.read(g_clockTime);
+  if (valid != g_clockValid) g_sitClock.setAbsenceResetEnabled(!valid);
+  g_clockValid = valid;
+}
+
+// Проверяет раз в RTC_POLL_MS, начался ли новый день.
+void clockTask(uint32_t now) {
+  static uint32_t lastPollMs = 0;
+  static uint16_t candidateStamp = 0;
+  if ((now - lastPollMs) < RTC_POLL_MS) return;
+  lastPollMs = now;
+
+  readClock();
+  if (!g_clockValid) return;
+
+  const uint16_t stamp = dayStampOf(g_clockTime);
+  if (g_dayStamp == 0) {
+    g_dayStamp = stamp;  // Время стало известно. Данные дня не изменять.
+    return;
+  }
+  if (stamp == g_dayStamp) {
+    candidateStamp = 0;
+    return;
+  }
+  // Новый номер дня должен прийти два раза подряд.
+  // Одно неверное чтение часов не начинает новый день.
+  if (stamp != candidateStamp) {
+    candidateStamp = stamp;
+    return;
+  }
+  candidateStamp = 0;
+  g_dayStamp = stamp;
+  startNewDay(now, F("clock"));
+}
+
+// Команда последовательного порта "T<дата и время>" устанавливает часы.
+// Пример: T2026-12-25 14:30:00
+void serialTask() {
+  static char line[28];
+  static uint8_t length = 0;
+
+  while (Serial.available() > 0) {
+    const char symbol = (char)Serial.read();
+    if (symbol != '\n' && symbol != '\r') {
+      if (length < sizeof(line) - 1) line[length++] = symbol;
+      continue;
+    }
+    line[length] = '\0';
+    const bool isTimeCommand = (length > 0) && (line[0] == 'T' || line[0] == 't');
+    length = 0;
+    if (!isTimeCommand) continue;
+
+    DateTime time;
+    if (!parseDateTime(line + 1, time)) {
+      Serial.println(F("# clock: use T<YYYY-MM-DD hh:mm:ss>"));
+      continue;
+    }
+    g_rtc.write(time);
+    readClock();
+    if (!g_clockValid) {
+      Serial.println(F("# clock: no answer from DS1302"));
+      continue;
+    }
+    // Время установил пользователь. Данные дня относятся к этой дате.
+    g_dayStamp = dayStampOf(g_clockTime);
+    saveDay();
+    Serial.print(F("# clock set: "));
+    printClockTime();
+  }
+}
+#endif  // ENABLE_RTC
+
 // Опрос датчиков, присутствие, учёт времени. Один раз в такт.
 void sensorTask(uint32_t now) {
   static uint32_t lastTickMs = 0;
@@ -176,7 +289,6 @@ void sensorTask(uint32_t now) {
   }
 
   if (g_sitClock.update(g_presence.isPresent(), now)) {
-    g_bootPrompt = false;
     startNewDay(now, F("absence"));
   }
 
@@ -187,7 +299,7 @@ void sensorTask(uint32_t now) {
   static uint32_t lastSaveMs = 0;
   if ((now - lastSaveMs) >= EEPROM_SAVE_INTERVAL_MS) {
     lastSaveMs = now;
-    g_storage.save(g_sitClock.totalMs());
+    saveDay();
   }
 
 #if ENABLE_TELEMETRY
@@ -356,6 +468,9 @@ void showStatus(uint32_t now) {
     formatClockLine(line, PSTR("Session"), sessionMin / 60, (uint8_t)(sessionMin % 60));
   } else {
     strcpy_P(line, PSTR("Away"));
+#if ENABLE_RTC
+    if (g_clockValid) formatClockLine(line, PSTR("Away"), g_clockTime.hour, g_clockTime.minute);
+#endif
   }
   g_display.showLine(0, line);
 
@@ -427,7 +542,6 @@ void buttonTask(uint32_t now) {
 
   if (g_bootPrompt) {
     if (isLong) return;
-    g_bootPrompt = false;
     startNewDay(now, F("button"));
     g_beeper.play(Sound::ACK, now);
     return;
@@ -504,25 +618,42 @@ void setup() {
 
   Serial.println(F("# Presence Monitor v" PM_VERSION));
 
+#if ENABLE_RTC
+  g_rtc.begin();
+  readClock();
+  if (g_clockValid) {
+    g_dayStamp = dayStampOf(g_clockTime);
+    Serial.print(F("# clock: "));
+    printClockTime();
+  } else {
+    Serial.println(F("# clock: time is not set. Send T<YYYY-MM-DD hh:mm:ss>"));
+  }
+#endif
+
+  // Восстановить данные дня из EEPROM.
+  DayData saved;
+  bool restore = false;
+  if (!g_storage.load(saved)) {
+    Serial.println(F("# EEPROM: no valid record"));
+  } else if (g_dayStamp != 0 && saved.dayStamp != 0) {
+    // Часы знают дату. Данные продолжаются, только если день тот же.
+    restore = (saved.dayStamp == g_dayStamp);
+    if (!restore) Serial.println(F("# clock: new day"));
+  } else {
 #if RESTORE_TOTAL_ON_BOOT
-  uint32_t totalSitMs = 0;
-  if (g_storage.load(totalSitMs)) {
-    g_sitClock.setTotalMs(totalSitMs);
+    // Дата неизвестна. Пользователь может начать новый день кнопкой.
+    restore = true;
+    g_bootPrompt = (saved.totalSitMs >= MINUTE_MS);
+#endif
+  }
+  if (restore) {
+    g_sitClock.setTotalMs(saved.totalSitMs);
 #if ENABLE_REMINDERS
-    g_reminders.restoreDaily(totalSitMs);
+    g_reminders.restoreDaily(saved.totalSitMs, saved.breaksOffered, saved.breaksTaken);
 #endif
     Serial.print(F("# restored total_min="));
-    Serial.println(totalSitMs / MINUTE_MS);
-    // Пользователь может начать новый день кнопкой.
-    g_bootPrompt = (totalSitMs >= MINUTE_MS);
-  } else {
-    Serial.println(F("# EEPROM: no valid record"));
+    Serial.println(saved.totalSitMs / MINUTE_MS);
   }
-#else
-  // Прочитать запись, чтобы продолжить нумерацию. Время не восстанавливать.
-  uint32_t ignoredMs = 0;
-  g_storage.load(ignoredMs);
-#endif
 
   Serial.println(F("# E,uptime_s,event[,data]"));
 #if ENABLE_TELEMETRY
@@ -536,6 +667,10 @@ void loop() {
 
   g_ultrasonic.update();
   g_beeper.update(now);
+#if ENABLE_RTC
+  serialTask();
+  clockTask(now);
+#endif
   buttonTask(now);
   sensorTask(now);
 #if ENABLE_REMINDERS

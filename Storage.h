@@ -1,12 +1,12 @@
 /*
-  Storage.h — хранение времени сидения за день в EEPROM.
+  Storage.h — хранение данных дня в EEPROM.
 
   Запись идёт по кругу в SLOT_COUNT ячеек. Это уменьшает износ EEPROM
   в SLOT_COUNT раз. Каждая запись имеет номер (seq) и контрольную сумму.
   При чтении устройство выбирает исправную запись с наибольшим номером.
 
   Запись в EEPROM останавливает главный цикл примерно на 3,3 мс на байт
-  (до 40 мс на запись). Дисплей в это время работает (прерывание).
+  (до 50 мс на запись). Дисплей в это время работает (прерывание).
 */
 #pragma once
 
@@ -14,11 +14,24 @@
 #include <EEPROM.h>
 #include "Config.h"
 
+// Данные дня, которые устройство хранит в EEPROM.
+struct DayData {
+  uint32_t totalSitMs = 0;    // Время сидения за день
+  uint16_t dayStamp = 0;      // Номер дня (Rtc.h). 0 = дата неизвестна
+  uint8_t breaksOffered = 0;  // Напоминания за день
+  uint8_t breaksTaken = 0;    // Сделанные перерывы за день
+
+  bool operator==(const DayData& other) const {
+    return totalSitMs == other.totalSitMs && dayStamp == other.dayStamp
+           && breaksOffered == other.breaksOffered && breaksTaken == other.breaksTaken;
+  }
+};
+
 class Storage {
 public:
-  // Читает последнее сохранённое время сидения.
+  // Читает последние сохранённые данные.
   // Возвращает false, если исправной записи нет.
-  bool load(uint32_t& totalSitMs) {
+  bool load(DayData& data) {
     bool found = false;
     Record best{};
 
@@ -35,32 +48,38 @@ public:
     if (!found) return false;
 
     seq_ = best.seq;
-    savedTotalMs_ = best.totalSitMs;
-    totalSitMs = best.totalSitMs;
+    saved_.totalSitMs = best.totalSitMs;
+    saved_.dayStamp = best.dayStamp;
+    saved_.breaksOffered = best.breaksOffered;
+    saved_.breaksTaken = best.breaksTaken;
+    data = saved_;
     return true;
   }
 
-  // Сохраняет время сидения. Ничего не делает, если значение не изменилось.
-  void save(uint32_t totalSitMs) {
-    if (totalSitMs == savedTotalMs_) return;
+  // Сохраняет данные. Ничего не делает, если данные не изменились.
+  void save(const DayData& data) {
+    if (data == saved_) return;
 
     Record record{};
     record.magic = MAGIC;
     record.version = VERSION;
     record.seq = seq_ + 1;
-    record.totalSitMs = totalSitMs;
+    record.totalSitMs = data.totalSitMs;
+    record.dayStamp = data.dayStamp;
+    record.breaksOffered = data.breaksOffered;
+    record.breaksTaken = data.breaksTaken;
     record.crc = crc8((const uint8_t*)&record, offsetof(Record, crc));
 
     slot_ = (uint8_t)((slot_ + 1) % SLOT_COUNT);
     EEPROM.put(slotAddress(slot_), record);  // put() пишет только изменённые байты
 
     seq_ = record.seq;
-    savedTotalMs_ = totalSitMs;
+    saved_ = data;
   }
 
 private:
   static constexpr uint8_t MAGIC = 0xC3;
-  static constexpr uint8_t VERSION = 2;  // Увеличьте при изменении Record
+  static constexpr uint8_t VERSION = 3;  // Увеличьте при изменении Record
   static constexpr uint8_t SLOT_COUNT = 8;
   static constexpr uint16_t BASE_ADDRESS = 0;
 
@@ -69,6 +88,9 @@ private:
     uint8_t version;
     uint32_t seq;
     uint32_t totalSitMs;
+    uint16_t dayStamp;
+    uint8_t breaksOffered;
+    uint8_t breaksTaken;
     uint8_t crc;  // Должно быть последним полем
   };
 
@@ -95,5 +117,5 @@ private:
 
   uint8_t slot_ = SLOT_COUNT - 1;  // Первая запись идёт в ячейку 0
   uint32_t seq_ = 0;
-  uint32_t savedTotalMs_ = 0;
+  DayData saved_;
 };

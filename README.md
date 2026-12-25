@@ -99,7 +99,7 @@ With the 1602A screen, connect the AM312 output to pin **D2** (not A5). Then pin
 
 If you see no characters, turn the contrast resistor.
 
-Pins D3, D11, D12, D13, A4 and A5 stay free. Arduino Nano also has the analog inputs A6 and A7.
+Pins D3, A4 and A5 stay free. The clock module uses pins D11, D12 and D13 (see below). Arduino Nano also has the analog inputs A6 and A7.
 
 Screen without a reminder:
 
@@ -115,6 +115,28 @@ Line 2 changes each 4 seconds and after a short push of the button. The backligh
 
 Screen during a reminder: line 1 shows the name (`Look far away`, `Short break`, `Active break`, `Long break (3 h)`, `Long break (6 h)`, `Day limit 8 h`). Line 2 shows the countdown: `Starts in    5 s`, then `Time left   1:59`.
 
+### DS1302 clock (only with the 1602A screen)
+
+The firmware can use a DS1302 real-time clock module ("MH-Real-Time Clock Modules-2", 5 pins). Set `ENABLE_RTC` to 1 in `Config.h`.
+
+| Module pin | Connection |
+|------------|------------|
+| VCC | 5 V |
+| GND | GND |
+| CLK | D13 |
+| DAT | D12 |
+| RST | D11 |
+
+Install a CR2032 battery in the module. Without the battery, the clock stops when the power is off.
+
+With the clock, a new day starts at the hour `DAY_START_HOUR` (4 o'clock in the morning). This also works after a power-off. The prompt after power-on and the rule "6 hours of absence" are then not used. The screen shows the time in line 1 when there is no person: `Away       14:32`.
+
+**Time setting.** Send a line to the serial port: `T` and the date and time, for example `T2026-12-25 14:30:00`. The device answers `# clock set: 2026-12-25 14:30:00`. The script `tools\serial-log.ps1` with the `-SetTime` parameter sends the computer time automatically.
+
+If the time is not set or the module does not answer, the log shows `# clock: time is not set`. The device then operates as without a clock.
+
+The accuracy of the DS1302 is low: some seconds each day. This is sufficient for the day limit. Set the time again one time in some months.
+
 ## Installation
 
 1. Open `PresenceMonitor.ino` in the Arduino IDE. All `.h` files must be in the same folder.
@@ -123,7 +145,7 @@ Screen during a reminder: line 1 shows the name (`Look far away`, `Short break`,
 4. Put the device on the desk. The sensors must point at your body. The distance must be 30 cm to 80 cm.
 5. Open the serial monitor at 115200 baud to see the log.
 
-Sketch size: 13.6 KB of flash memory and 473 bytes of RAM with the 3461BS display; 17.2 KB and 531 bytes with the 1602A screen.
+Sketch size: 13.6 KB of flash memory and 473 bytes of RAM with the 3461BS display; 17.3 KB and 537 bytes with the 1602A screen; 19.3 KB and 582 bytes with the screen and the clock.
 
 ---
 
@@ -178,7 +200,7 @@ One click confirms a short push. Three clicks confirm a long push and the start 
 
 **Quiet mode.** New reminders do not start. The device continues to count the sitting time. The 1602A screen shows `Quiet       24 m`. The 3461BS display switches on the point of digit 1.
 
-**Break counter.** The 1602A screen shows `Breaks      5/7`: the completed breaks and all reminders of the day. A break is completed if the countdown goes to its end or if you go away during the reminder. A skipped reminder is not counted. The counter is not kept in EEPROM: after power-on it is zero.
+**Break counter.** The 1602A screen shows `Breaks      5/7`: the completed breaks and all reminders of the day. A break is completed if the countdown goes to its end or if you go away during the reminder. A skipped reminder is not counted. The counter is kept in EEPROM together with the sitting time.
 
 ---
 
@@ -204,7 +226,9 @@ All settings are in `Config.h`. Change only this file.
 | `ENABLE_REMINDERS` | 1 | 0 = no reminders |
 | `ENABLE_TELEMETRY` | 1 | 0 = no `T` lines in the log |
 | `ENABLE_WATCHDOG` | 0 | 1 = watchdog timer. Use only with the Optiboot bootloader |
-| `RESTORE_TOTAL_ON_BOOT` | 1 | 0 = each power-on starts a new day |
+| `RESTORE_TOTAL_ON_BOOT` | 1 | 0 = each power-on starts a new day. Not used when the clock knows the time |
+| `ENABLE_RTC` | 0 | 1 = the DS1302 clock is connected |
+| `DAY_START_HOUR` | 4 | Hour at which a new day starts (with the clock) |
 | `DISPLAY_TYPE` | `DISPLAY_7SEG` | `DISPLAY_LCD1602` = 1602A text screen |
 | `LCD_SHOW_SENSORS` | 1 | 1 = the 1602A screen also shows the distance and the spread |
 | `PIR_ACTIVE_LEVEL` | `HIGH` | `LOW` = an NPN transistor (level inverter) is between the AM312 and the pin |
@@ -251,7 +275,7 @@ E,uptime_s,event[,data]
 | `POSTPONE` | | Short push during a reminder |
 | `SKIP` | | Long push during a reminder |
 | `QUIET_ON`, `QUIET_OFF` | | Quiet mode starts, stops |
-| `DAY_RESET` | `absence` or `button` | A new day starts. The data shows the cause |
+| `DAY_RESET` | `absence`, `button` or `clock` | A new day starts. The data shows the cause |
 
 ---
 
@@ -299,6 +323,7 @@ Note: The Arduino Nano restarts when you open the serial monitor. The device res
 | `Button.h` | Button with debounce |
 | `Display.h` | 3461BS display driver (timer interrupt) |
 | `Lcd.h` | 1602A screen driver (LiquidCrystal library) |
+| `Rtc.h` | DS1302 clock: driver, day number, time from text |
 | `Storage.h` | EEPROM storage: 8 slots in a ring, sequence number, CRC-8 |
 | `tests/host/` | Logic test for a PC. Run `tests\host\build.bat` (MSVC compiler is necessary) |
 | `tools/serial-log.ps1` | Records the serial log to `logs/` with the computer time (PowerShell) |

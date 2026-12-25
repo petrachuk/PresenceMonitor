@@ -7,10 +7,16 @@
 # logs\log-ГГГГММДД.txt. Остановка: Ctrl+C.
 # Если порт пропал (кабель, загрузка прошивки), скрипт ждёт и открывает
 # его снова. Открытие порта не перезапускает плату (DTR выключен).
+#
+# Ключ -SetTime: после открытия порта скрипт один раз отправляет время
+# компьютера. Устройство устанавливает по нему часы (нужна настройка
+# ENABLE_RTC в Config.h).
+#   powershell -ExecutionPolicy Bypass -File tools\serial-log.ps1 -Port COM4 -SetTime
 param(
   [string]$Port = 'COM4',
   [int]$Baud = 115200,
-  [string]$Dir = (Join-Path $PSScriptRoot '..\logs')
+  [string]$Dir = (Join-Path $PSScriptRoot '..\logs'),
+  [switch]$SetTime
 )
 
 New-Item -ItemType Directory -Force $Dir | Out-Null
@@ -25,6 +31,12 @@ try {
       if (-not $serial.IsOpen) {
         $serial.Open()
         Write-Host "$(Get-Date -Format 'HH:mm:ss') порт открыт"
+        if ($SetTime) {
+          # Подождать: после открытия порта плата может перезапуститься.
+          Start-Sleep -Seconds 3
+          $serial.Write('T' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "`n")
+          $SetTime = $false
+        }
       }
       Start-Sleep -Milliseconds 500
       $pending += $serial.ReadExisting()

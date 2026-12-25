@@ -1,6 +1,6 @@
 #include "Arduino.h"
 #include "EEPROM.h"
-int g_pin[32]; std::string g_log; int g_toneOn; unsigned g_toneStarts; SerialStub Serial;
+int g_pin[32]; int g_pinMode[32]; void (*g_pinHook)(uint8_t,int,int)=nullptr; std::string g_log; int g_toneOn; unsigned g_toneStarts; SerialStub Serial;
 unsigned char g_eeprom[1024]; unsigned g_eepromWrites; EEPROMStub EEPROM;
 #include "Config.h"
 #include "Beeper.h"
@@ -8,6 +8,7 @@ unsigned char g_eeprom[1024]; unsigned g_eepromWrites; EEPROMStub EEPROM;
 #include "Presence.h"
 #include "Reminders.h"
 #include "Storage.h"
+#include "Rtc.h"
 #include <vector>
 #include <random>
 static int fails=0;
@@ -177,19 +178,103 @@ void testSitClock(){
   CHECK(resets==1); CHECK(c.totalMs()==0);
 }
 
+void testSitClockWithRtc(){
+  // the clock starts the day: a long absence must not reset the total
+  SitClock c; uint32_t t=1000; c.update(false,t); c.setAbsenceResetEnabled(false);
+  for(int i=0;i<4*600;i++){ t+=250; c.update(true,t);} CHECK(c.totalMs()==600000u);
+  int resets=0; for(uint32_t i=0;i<4u*3600u*8u;i++){ t+=250; if(c.update(false,t)) resets++; }
+  CHECK(resets==0); CHECK(c.totalMs()==600000u);
+  c.setAbsenceResetEnabled(true); for(uint32_t i=0;i<4u*3600u*6u;i++){ t+=250; if(c.update(false,t)) resets++; } CHECK(resets==1);
+}
+
+static DayData dayData(uint32_t total,uint16_t stamp=0,uint8_t offered=0,uint8_t taken=0){ DayData d; d.totalSitMs=total; d.dayStamp=stamp; d.breaksOffered=offered; d.breaksTaken=taken; return d; }
+
 void testStorage(){
   memset(g_eeprom,0xFF,sizeof g_eeprom); g_eepromWrites=0;
-  { Storage s; uint32_t v=7; CHECK(!s.load(v)); s.save(0); CHECK(g_eepromWrites==0);
-    for(uint32_t i=1;i<=20;i++) s.save(i*1000); CHECK(g_eepromWrites==20); s.save(20000); CHECK(g_eepromWrites==20); }
-  { Storage s; uint32_t v=0; CHECK(s.load(v)); CHECK(v==20000); s.save(21000); }
-  { Storage s; uint32_t v=0; CHECK(s.load(v)); CHECK(v==21000); }
-  // corrupt the newest record -> previous one is used
-  { for(int a=0;a<1024;a++){ uint32_t x; memcpy(&x,g_eeprom+a,4); if(x==21000){ g_eeprom[a]^=1; break; } }
-    Storage s; uint32_t v=0; CHECK(s.load(v)); CHECK(v==20000); }
+  { Storage s; DayData v=dayData(7); CHECK(!s.load(v)); s.save(dayData(0)); CHECK(g_eepromWrites==0);
+    for(uint32_t i=1;i<=20;i++) s.save(dayData(i*1000)); CHECK(g_eepromWrites==20); s.save(dayData(20000)); CHECK(g_eepromWrites==20); }
+  { Storage s; DayData v; CHECK(s.load(v)); CHECK(v.totalSitMs==20000); s.save(dayData(21000,9856,7,5)); }
+  { Storage s; DayData v; CHECK(s.load(v)); CHECK(v==dayData(21000,9856,7,5));
+    // a change of any field is saved
+    s.save(dayData(21000,9856,7,6)); CHECK(g_eepromWrites==22); s.save(dayData(21000,9857,7,6)); CHECK(g_eepromWrites==23); }
+  // corrupt the two newest records -> the record before them is used
+  { int hits=0; for(int a=0;a<1024;a++){ uint32_t x; memcpy(&x,g_eeprom+a,4); if(x==21000){ if(++hits>1) g_eeprom[a]^=1; } }
+    CHECK(hits==3); Storage s; DayData v; CHECK(s.load(v)); CHECK(v==dayData(21000,9856,7,5)); }
+}
+
+// Model of the DS1302 chip (data sheet rules): the chip reads a bit on the
+// rising edge of CLK and gives the next bit on the falling edge, LSB first.
+// A burst write is stored only if all 8 clock registers are written.
+struct Ds1302Model{
+  uint8_t reg[8]={0x80,0,0,1,1,1,0,0x80}; // clock halted, write-protected
+  bool ce=false,haveCmd=false,reading=false; uint8_t cmd=0,shift=0,burst[8]; int bitCount=0,byteIndex=0,outBit=0,errors=0;
+  void store(uint8_t index,uint8_t value){ if(index>7) return; if(index==7||!(reg[7]&0x80)) reg[index]=value; }
+  void onPin(uint8_t pin,int level,int old){
+    if(pin==RTC_CE_PIN){
+      if(level&&!old){ if(g_pin[RTC_CLK_PIN]) errors++; ce=true; haveCmd=reading=false; bitCount=byteIndex=outBit=0; shift=0; }
+      if(!level&&old){ if(haveCmd&&!reading&&((cmd>>1)&0x1F)==31&&byteIndex==8) for(int i=0;i<8;i++) store((uint8_t)i,burst[i]); ce=false; }
+      return; }
+    if(pin!=RTC_CLK_PIN||!ce||level==old) return;
+    const uint8_t address=(uint8_t)((cmd>>1)&0x1F);
+    if(level){ // rising edge
+      if(reading) return;
+      if(g_pinMode[RTC_DAT_PIN]!=OUTPUT) errors++;
+      shift|=(uint8_t)((g_pin[RTC_DAT_PIN]?1:0)<<bitCount);
+      if(++bitCount<8) return;
+      if(!haveCmd){ cmd=shift; haveCmd=true; if(!(cmd&0x80)) errors++; reading=(cmd&1)!=0; }
+      else { if(address==31){ if(byteIndex<8) burst[byteIndex]=shift; } else store(address,shift); byteIndex++; }
+      shift=0; bitCount=0;
+    } else if(reading){ // falling edge
+      if(g_pinMode[RTC_DAT_PIN]!=INPUT) errors++; // the driver must release the line
+      const int index=(address==31)?outBit/8:address; const uint8_t value=(index<8)?reg[index]:0;
+      g_pin[RTC_DAT_PIN]=(value>>(outBit%8))&1; outBit++;
+    }
+  }
+};
+static Ds1302Model* g_rtcModel=nullptr;
+static void rtcPinHook(uint8_t pin,int level,int old){ g_rtcModel->onPin(pin,level,old); }
+
+void testRtc(){
+  // day number: the day starts at DAY_START_HOUR
+  auto stamp=[](uint16_t y,uint8_t mo,uint8_t d,uint8_t h,uint8_t mi){ DateTime t{y,mo,d,h,mi,0}; return dayStampOf(t); };
+  CHECK(stamp(2000,1,1,0,0)==1); CHECK(stamp(2000,1,1,DAY_START_HOUR,0)==2);
+  CHECK(stamp(2026,12,25,DAY_START_HOUR-1,59)+1==stamp(2026,12,25,DAY_START_HOUR,0));
+  CHECK(stamp(2026,12,25,23,59)==stamp(2026,12,26,DAY_START_HOUR-1,59));
+  CHECK(stamp(2026,12,31,12,0)+1==stamp(2027,1,1,12,0));
+  CHECK(stamp(2028,2,28,12,0)+2==stamp(2028,3,1,12,0)); CHECK(stamp(2027,2,28,12,0)+1==stamp(2027,3,1,12,0));
+  CHECK(stamp(2099,12,31,23,0)>stamp(2099,12,31,0,0)); CHECK(stamp(2026,12,25,12,0)==9857);
+  // text to time
+  DateTime t{};
+  CHECK(parseDateTime("2026-12-25 14:30:05",t)); CHECK(t.year==2026&&t.month==12&&t.day==25&&t.hour==14&&t.minute==30&&t.second==5);
+  CHECK(parseDateTime(" 20280229235959",t)); CHECK(t.day==29);
+  CHECK(!parseDateTime("2026-13-01 00:00:00",t)); CHECK(!parseDateTime("2027-02-29 00:00:00",t));
+  CHECK(!parseDateTime("2026-12-25 24:00:00",t)); CHECK(!parseDateTime("2026-12-25 14:30",t));
+  CHECK(!parseDateTime("2026-12-25 14:30:050",t)); CHECK(!parseDateTime("",t)); CHECK(!parseDateTime("1999-12-25 14:30:05",t));
+
+  // driver with the chip model
+  Ds1302Model chip; g_rtcModel=&chip; g_pinHook=rtcPinHook;
+  Ds1302 rtc; rtc.begin();
+  CHECK(!rtc.read(t)); // clock halted: time is not set
+  DateTime set{2026,12,25,14,30,5}; rtc.write(set);
+  const uint8_t expected[8]={0x05,0x30,0x14,0x25,0x12,0x01,0x26,0x00};
+  CHECK(memcmp(chip.reg,expected,8)==0);
+  DateTime got{}; CHECK(rtc.read(got)); CHECK(got.year==2026&&got.month==12&&got.day==25&&got.hour==14&&got.minute==30&&got.second==5);
+  DateTime last{2099,12,31,23,59,59}; rtc.write(last); CHECK(rtc.read(got)); CHECK(got.year==2099&&got.hour==23&&got.second==59);
+  // 12-hour mode in the chip
+  chip.reg[2]=0x80|0x20|0x02; CHECK(rtc.read(got)); CHECK(got.hour==14);
+  chip.reg[2]=0x80|0x12; CHECK(rtc.read(got)); CHECK(got.hour==0);
+  chip.reg[2]=0x80|0x20|0x12; CHECK(rtc.read(got)); CHECK(got.hour==12);
+  // wrong data in the chip
+  chip.reg[2]=0x14; chip.reg[4]=0x13; CHECK(!rtc.read(got)); chip.reg[4]=0x12;
+  chip.reg[0]|=0x80; CHECK(!rtc.read(got));
+  CHECK(chip.errors==0);
+  // no module: the data line stays HIGH or LOW
+  g_pinHook=nullptr; g_rtcModel=nullptr;
+  g_pin[RTC_DAT_PIN]=1; CHECK(!rtc.read(got)); g_pin[RTC_DAT_PIN]=0; CHECK(!rtc.read(got));
 }
 
 int main(){
   testStats(); testPresence(0); testPresence(0xFFFF0000u); testReminders(0); testReminders(0xFFF00000u);
-  testReminderPhases(); testBeeper(); testButton(); testSitClock(); testStorage();
+  testReminderPhases(); testBeeper(); testButton(); testSitClock(); testSitClockWithRtc(); testStorage(); testRtc();
   printf(fails?"FAILED: %d\n":"ALL OK\n",fails); return fails;
 }

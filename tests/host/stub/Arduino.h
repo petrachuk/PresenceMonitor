@@ -19,8 +19,12 @@ constexpr uint8_t A0=14,A1=15,A2=16,A3=17,A4=18,A5=19;
 extern int g_pin[32];
 extern std::string g_log;
 extern int g_toneOn; extern unsigned g_toneStarts;
-inline void pinMode(uint8_t,uint8_t){}
-inline void digitalWrite(uint8_t p,uint8_t v){g_pin[p]=v;}
+extern int g_pinMode[32];
+// Called after each digitalWrite: (pin, new level, old level). Used by device models.
+extern void (*g_pinHook)(uint8_t,int,int);
+inline void pinMode(uint8_t p,uint8_t m){g_pinMode[p]=m;}
+inline void digitalWrite(uint8_t p,uint8_t v){int old=g_pin[p];g_pin[p]=v;if(g_pinHook)g_pinHook(p,v,old);}
+inline void delayMicroseconds(unsigned){}
 inline int digitalRead(uint8_t p){return g_pin[p];}
 inline void tone(uint8_t,unsigned){ if(!g_toneOn) g_toneStarts++; g_toneOn=1;}
 inline void noTone(uint8_t){g_toneOn=0;}
