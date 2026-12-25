@@ -64,6 +64,12 @@ public:
     TIMSK0 |= _BV(OCIE0A);
   }
 
+  // Включает точку разряда 1. Эта точка не показывает режим дисплея.
+  // Используйте её как признак особого состояния.
+  void setAlert(bool on) {
+    alert_ = on;
+  }
+
   // Показывает число 0…9999 без ведущих нулей.
   // markDigit: 1…4 = включить точку в этом разряде, 0 = без точки.
   // Разряды считаются слева направо, как их видит человек.
@@ -127,10 +133,11 @@ private:
 
   // Запись одного байта атомарна. Прерывание может показать один кадр
   // из старых и новых разрядов. Человек этого не видит.
-  static void write(const uint8_t* glyphs, uint8_t markDigit) {
+  void write(const uint8_t* glyphs, uint8_t markDigit) const {
     for (uint8_t i = 0; i < display_isr::DIGIT_COUNT; i++) {
       uint8_t glyph = glyphs[i];
       if (markDigit == i + 1) glyph |= GLYPH_POINT;
+      if (alert_ && i == 0) glyph |= GLYPH_POINT;
 #if DISPLAY_ROTATED
       // Повёрнутый дисплей: порядок разрядов обратный.
       display_isr::frame[display_isr::DIGIT_COUNT - 1 - i] = rotateGlyph(glyph);
@@ -139,4 +146,6 @@ private:
 #endif
     }
   }
+
+  bool alert_ = false;
 };

@@ -40,13 +40,16 @@
   Экран 1602A без напоминания:
     строка 1 — время сеанса;
     строка 2 — по очереди: время за день, время до напоминания,
-               расстояние и разброс (настройка LCD_SHOW_SENSORS).
+               сделанные перерывы, расстояние и разброс (настройка LCD_SHOW_SENSORS).
     Подсветка выключена, когда человека нет.
 
   Кнопка:
-    короткое нажатие — отклонить напоминание. Если напоминания нет —
-                       запретить напоминания на 5 минут;
-    длинное нажатие (1,5 с) — сбросить время сеанса и интервалы.
+    первые 10 с после включения: короткое нажатие — начать новый день;
+    идёт напоминание: короткое — отложить на 5 минут,
+                      длинное (1,5 с) — пропустить;
+    напоминания нет:  короткое — следующая страница дисплея,
+                      длинное — режим «не беспокоить» на 30 минут
+                      (второе длинное нажатие выключает режим).
 
   Формат строк последовательного порта: смотрите README.
 */
@@ -86,6 +89,42 @@ Beeper g_beeper;
 #if ENABLE_REMINDERS
 ReminderManager g_reminders(g_beeper);
 #endif
+
+/* ---------- Общее состояние интерфейса ---------- */
+
+// true = дисплей показывает сохранённое время за день и ждёт кнопку
+// (первые BOOT_PROMPT_MS после включения).
+bool g_bootPrompt = false;
+
+// Страница дисплея, которую устройство показывает без напоминания.
+// Страницы изменяются по времени и по короткому нажатию кнопки.
+struct PageCycle {
+  uint8_t page = 0;
+  uint32_t lastSwitchMs = 0;
+
+  void show(uint8_t newPage, uint32_t now) {
+    page = newPage;
+    lastSwitchMs = now;
+  }
+  void next(uint8_t pageCount, uint32_t now) {
+    show((uint8_t)((page + 1) % pageCount), now);
+  }
+  void nextAfter(uint32_t periodMs, uint8_t pageCount, uint32_t now) {
+    if ((now - lastSwitchMs) >= periodMs) next(pageCount, now);
+  }
+};
+PageCycle g_pages;
+
+// Начинает новый день: время за день и счётчики напоминаний равны нулю.
+void startNewDay(uint32_t now, const __FlashStringHelper* cause) {
+  g_sitClock.setTotalMs(0);
+#if ENABLE_REMINDERS
+  g_reminders.resetDaily();
+#endif
+  g_storage.save(0);
+  logEventStart(now, F("DAY_RESET,"));
+  Serial.println(cause);
+}
 
 /* ==================== ЗАДАЧИ ==================== */
 
@@ -132,18 +171,13 @@ void sensorTask(uint32_t now) {
 #endif
   } else if (event == PresenceEvent::LEFT) {
 #if ENABLE_REMINDERS
-    g_reminders.cancel();  // Человек ушёл. Перерыв уже начался.
+    g_reminders.personLeft();
 #endif
   }
 
-  const bool newDay = g_sitClock.update(g_presence.isPresent(), now);
-  if (newDay) {
-#if ENABLE_REMINDERS
-    g_reminders.resetDaily();
-#endif
-    g_storage.save(g_sitClock.totalMs());
-    logEventStart(now, F("DAY_RESET"));
-    Serial.println();
+  if (g_sitClock.update(g_presence.isPresent(), now)) {
+    g_bootPrompt = false;
+    startNewDay(now, F("absence"));
   }
 
 #if ENABLE_REMINDERS
@@ -165,34 +199,17 @@ void sensorTask(uint32_t now) {
 #endif
 }
 
-void buttonTask(uint32_t now) {
-  const Button::Event event = g_button.update(now);
-  if (event == Button::Event::NONE) return;
-
-  if (event == Button::Event::LONG_PRESS) {
-    g_sitClock.startSession();
-#if ENABLE_REMINDERS
-    g_reminders.restartSession(now);
-#endif
-    g_beeper.play(Sound::ACK, now);
-    logEventStart(now, F("RESET"));
-    Serial.println();
-    return;
-  }
-
-  // Короткое нажатие.
-#if ENABLE_REMINDERS
-  if (g_reminders.active() != RemindType::NONE) {
-    g_reminders.dismiss(now);
-  } else {
-    g_reminders.snooze(now);
-  }
-#endif
-  g_beeper.play(Sound::CLICK, now);
-}
-
 /* ---------- Дисплей 3461BS ---------- */
 #if DISPLAY_TYPE == DISPLAY_7SEG
+
+enum Page : uint8_t { PAGE_STDDEV, PAGE_DISTANCE, PAGE_SESSION, PAGE_COUNT };
+constexpr uint8_t PAGE_QUIET = PAGE_SESSION;  // Страница после включения «не беспокоить»
+
+// Показывает сохранённое время за день в формате "ЧЧ.ММ".
+void showBootPrompt() {
+  const uint32_t totalMin = g_sitClock.totalMs() / MINUTE_MS;
+  g_display.showClock((uint8_t)(totalMin / 60), (uint8_t)(totalMin % 60));
+}
 
 #if ENABLE_REMINDERS
 // Показывает текущий этап напоминания.
@@ -218,22 +235,20 @@ void showReminder(uint32_t now) {
 #endif
 
 // Показывает по очереди разброс, расстояние и время сеанса.
+// Точка в 1-м разряде: режим «не беспокоить» включён.
 void showStatus(uint32_t now) {
-  enum class Mode : uint8_t { STDDEV, DISTANCE, SESSION, COUNT };
-  static Mode mode = Mode::STDDEV;
-  static uint32_t lastSwitchMs = 0;
+  const uint32_t showMs = (g_pages.page == PAGE_SESSION) ? DISPLAY_SESSION_MS : DISPLAY_SWITCH_MS;
+  g_pages.nextAfter(showMs, PAGE_COUNT, now);
 
-  const uint32_t showMs = (mode == Mode::SESSION) ? DISPLAY_SESSION_MS : DISPLAY_SWITCH_MS;
-  if ((now - lastSwitchMs) >= showMs) {
-    lastSwitchMs = now;
-    mode = (Mode)(((uint8_t)mode + 1) % (uint8_t)Mode::COUNT);
-  }
+#if ENABLE_REMINDERS
+  g_display.setAlert(g_reminders.quietMsLeft(now) > 0);
+#endif
 
-  switch (mode) {
-    case Mode::STDDEV:
+  switch (g_pages.page) {
+    case PAGE_STDDEV:
       g_display.showNumber((uint16_t)(g_presence.stddevMm() + 0.5f), 2);
       break;
-    case Mode::DISTANCE: {
+    case PAGE_DISTANCE: {
       const int16_t distanceMm = g_ultrasonic.distanceMm();
       if (distanceMm < 0) {
         g_display.showDashes(3);
@@ -242,7 +257,7 @@ void showStatus(uint32_t now) {
       }
       break;
     }
-    default:  // SESSION
+    default:  // PAGE_SESSION
       g_display.showNumber(
         g_presence.isPresent() ? (uint16_t)(g_sitClock.sessionMs() / MINUTE_MS) : 0, 4);
       break;
@@ -252,12 +267,45 @@ void showStatus(uint32_t now) {
 #else
 /* ---------- Экран 1602A ---------- */
 
+// Страницы строки 2.
+enum Page : uint8_t {
+  PAGE_TODAY,
+#if ENABLE_REMINDERS
+  PAGE_NEXT_REMINDER,
+  PAGE_BREAKS,
+#endif
+#if LCD_SHOW_SENSORS
+  PAGE_SENSORS,
+#endif
+  PAGE_COUNT
+};
+#if ENABLE_REMINDERS
+constexpr uint8_t PAGE_QUIET = PAGE_NEXT_REMINDER;  // Страница после включения «не беспокоить»
+#endif
+
 // Буфер одной строки экрана: 16 знаков и конец строки.
 typedef char LcdLine[LcdDisplay::COLUMNS + 1];
 
 // Записывает в строку название и время "Ч:ММ" (или "М:СС") справа.
 void formatClockLine(LcdLine& line, PGM_P label, uint32_t major, uint8_t minor) {
   snprintf_P(line, sizeof(line), PSTR("%-10S%3lu:%02u"), label, (unsigned long)major, minor);
+}
+
+// Записывает в строку название и количество минут справа.
+// Округление вверх: "1 m" показывается до конца последней минуты.
+void formatMinutesLine(LcdLine& line, PGM_P label, uint32_t ms) {
+  const uint32_t minutes = (ms + MINUTE_MS - 1) / MINUTE_MS;
+  snprintf_P(line, sizeof(line), PSTR("%-11S%3lu m"), label, (unsigned long)minutes);
+}
+
+// Показывает сохранённое время за день и подсказку для кнопки.
+void showBootPrompt() {
+  LcdLine line;
+  const uint32_t totalMin = g_sitClock.totalMs() / MINUTE_MS;
+  formatClockLine(line, PSTR("Saved day"), totalMin / 60, (uint8_t)(totalMin % 60));
+  g_display.showLine(0, line);
+  strcpy_P(line, PSTR("Press = new day"));
+  g_display.showLine(1, line);
 }
 
 #if ENABLE_REMINDERS
@@ -298,23 +346,7 @@ void showReminder(uint32_t now) {
 
 // Строка 1: время сеанса. Строка 2: страницы по очереди.
 void showStatus(uint32_t now) {
-  enum class Page : uint8_t {
-    TODAY,
-#if ENABLE_REMINDERS
-    NEXT_REMINDER,
-#endif
-#if LCD_SHOW_SENSORS
-    SENSORS,
-#endif
-    COUNT
-  };
-  static Page page = Page::TODAY;
-  static uint32_t lastSwitchMs = 0;
-
-  if ((now - lastSwitchMs) >= LCD_PAGE_MS) {
-    lastSwitchMs = now;
-    page = (Page)(((uint8_t)page + 1) % (uint8_t)Page::COUNT);
-  }
+  g_pages.nextAfter(LCD_PAGE_MS, PAGE_COUNT, now);
 
   const bool present = g_presence.isPresent();
   LcdLine line;
@@ -327,28 +359,37 @@ void showStatus(uint32_t now) {
   }
   g_display.showLine(0, line);
 
-  Page shownPage = page;
+  uint8_t shownPage = g_pages.page;
 #if ENABLE_REMINDERS
   // Когда человека нет, время до напоминания не имеет смысла.
-  if (!present && shownPage == Page::NEXT_REMINDER) shownPage = Page::TODAY;
+  if (!present && shownPage == PAGE_NEXT_REMINDER) shownPage = PAGE_TODAY;
 #endif
 
   switch (shownPage) {
 #if ENABLE_REMINDERS
-    case Page::NEXT_REMINDER: {
+    case PAGE_NEXT_REMINDER: {
+      const uint32_t quietMs = g_reminders.quietMsLeft(now);
       const uint32_t nextMs = g_reminders.msToNext(g_sitClock.totalMs(), now);
-      if (nextMs == ReminderManager::NO_REMINDER) {
+      if (quietMs > 0) {
+        formatMinutesLine(line, PSTR("Quiet"), quietMs);
+      } else if (nextMs == ReminderManager::NO_REMINDER) {
         strcpy_P(line, PSTR("Next break   ---"));
       } else {
-        // Округление вверх: "1 m" остаётся до начала напоминания.
-        const uint32_t nextMin = (nextMs + MINUTE_MS - 1) / MINUTE_MS;
-        snprintf_P(line, sizeof(line), PSTR("Next break %3lu m"), (unsigned long)nextMin);
+        formatMinutesLine(line, PSTR("Next break"), nextMs);
       }
+      break;
+    }
+    case PAGE_BREAKS: {
+      // Сделанные перерывы / все напоминания за день.
+      char count[8];
+      snprintf_P(count, sizeof(count), PSTR("%u/%u"),
+                 g_reminders.breaksTaken(), g_reminders.breaksOffered());
+      snprintf_P(line, sizeof(line), PSTR("%-9S%7s"), PSTR("Breaks"), count);
       break;
     }
 #endif
 #if LCD_SHOW_SENSORS
-    case Page::SENSORS: {
+    case PAGE_SENSORS: {
       const int16_t distanceMm = g_ultrasonic.distanceMm();
       const uint16_t stddevMm = (uint16_t)(g_presence.stddevMm() + 0.5f);
       if (distanceMm < 0) {
@@ -359,7 +400,7 @@ void showStatus(uint32_t now) {
       break;
     }
 #endif
-    default: {  // TODAY
+    default: {  // PAGE_TODAY
       const uint32_t totalMin = g_sitClock.totalMs() / MINUTE_MS;
       formatClockLine(line, PSTR("Today"), totalMin / 60, (uint8_t)(totalMin % 60));
       break;
@@ -370,15 +411,70 @@ void showStatus(uint32_t now) {
 
 #endif  // DISPLAY_TYPE
 
+/* ---------- Кнопка ---------- */
+
+// Кнопка:
+//   первые BOOT_PROMPT_MS после включения: короткое = начать новый день;
+//   идёт напоминание: короткое = отложить, длинное = пропустить;
+//   напоминания нет:  короткое = следующая страница дисплея,
+//                     длинное  = включить или выключить «не беспокоить».
+// Звук: один щелчок = короткое нажатие, три щелчка = длинное нажатие
+// или новый день.
+void buttonTask(uint32_t now) {
+  const Button::Event event = g_button.update(now);
+  if (event == Button::Event::NONE) return;
+  const bool isLong = (event == Button::Event::LONG_PRESS);
+
+  if (g_bootPrompt) {
+    if (isLong) return;
+    g_bootPrompt = false;
+    startNewDay(now, F("button"));
+    g_beeper.play(Sound::ACK, now);
+    return;
+  }
+
+#if ENABLE_REMINDERS
+  if (g_reminders.active() != RemindType::NONE) {
+    if (isLong) {
+      g_reminders.skip(now);
+      g_beeper.play(Sound::ACK, now);
+    } else {
+      g_reminders.postpone(now);
+      g_beeper.play(Sound::CLICK, now);
+    }
+    return;
+  }
+
+  if (isLong) {
+    g_reminders.toggleQuiet(now);
+    g_pages.show(PAGE_QUIET, now);
+    g_beeper.play(Sound::ACK, now);
+    return;
+  }
+#else
+  if (isLong) return;
+#endif
+
+  g_pages.next(PAGE_COUNT, now);
+  g_beeper.play(Sound::CLICK, now);
+}
+
 void displayTask(uint32_t now) {
   static uint32_t lastRefreshMs = 0;
   if ((now - lastRefreshMs) < DISPLAY_REFRESH_MS) return;
   lastRefreshMs = now;
 
+  if (g_bootPrompt && now >= BOOT_PROMPT_MS) g_bootPrompt = false;
+
 #if DISPLAY_TYPE == DISPLAY_LCD1602
   // Подсветка включена, когда человек на месте.
-  g_display.setBacklight(g_presence.isPresent());
+  g_display.setBacklight(g_presence.isPresent() || g_bootPrompt);
 #endif
+
+  if (g_bootPrompt) {
+    showBootPrompt();
+    return;
+  }
 
 #if ENABLE_REMINDERS
   if (g_reminders.active() != RemindType::NONE) {
@@ -417,6 +513,8 @@ void setup() {
 #endif
     Serial.print(F("# restored total_min="));
     Serial.println(totalSitMs / MINUTE_MS);
+    // Пользователь может начать новый день кнопкой.
+    g_bootPrompt = (totalSitMs >= MINUTE_MS);
   } else {
     Serial.println(F("# EEPROM: no valid record"));
   }

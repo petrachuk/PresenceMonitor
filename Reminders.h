@@ -58,40 +58,64 @@ public:
 
   /* ---------- События от главной программы ---------- */
 
-  // Начался новый сеанс, или пользователь сбросил таймеры.
+  // Начался новый сеанс.
   void restartSession(uint32_t now) {
     cancel();
-    snoozed_ = false;
+    // Человек уходил: отложенное периодическое напоминание выполнено.
+    // Отложенное напоминание по времени за день остаётся.
+    if (postponed_ < RemindType::LONG1) postponed_ = RemindType::NONE;
     lastLookMs_ = lastMicroMs_ = lastActiveMs_ = now;
   }
 
-  // Прекращает напоминание без звука. Используйте, когда человек ушёл.
+  // Человек ушёл. Если напоминание активно, перерыв начался: он засчитан.
+  void personLeft() {
+    if (active_ == RemindType::NONE) return;
+    countTaken();
+    cancel();
+  }
+
+  // Прекращает напоминание без звука.
   void cancel() {
     if (active_ == RemindType::NONE) return;
     active_ = RemindType::NONE;
     beeper_.stop();
   }
 
-  // Пользователь отклонил напоминание кнопкой.
-  void dismiss(uint32_t now) {
+  // Пользователь пропустил напоминание. Перерыв не засчитан.
+  // Интервалы начинаются заново.
+  void skip(uint32_t now) {
     if (active_ == RemindType::NONE) return;
     restartIntervals(active_, now);
     cancel();
-    logEventStart(now, F("DISMISS"));
+    logEventStart(now, F("SKIP"));
     Serial.println();
   }
 
-  // Пользователь запретил новые напоминания на время SNOOZE_MS.
-  void snooze(uint32_t now) {
-    snoozed_ = true;
-    snoozeStartMs_ = now;
-    logEventStart(now, F("SNOOZE"));
+  // Пользователь отложил напоминание. То же напоминание начнётся
+  // снова через POSTPONE_MS.
+  void postpone(uint32_t now) {
+    if (active_ == RemindType::NONE) return;
+    postponed_ = active_;
+    postponeStartMs_ = now;
+    cancel();
+    logEventStart(now, F("POSTPONE"));
+    Serial.println();
+  }
+
+  // Включает или выключает режим «не беспокоить».
+  // В этом режиме новые напоминания не начинаются. Время сидения считается.
+  void toggleQuiet(uint32_t now) {
+    quiet_ = !quiet_;
+    quietStartMs_ = now;
+    logEventStart(now, quiet_ ? F("QUIET_ON") : F("QUIET_OFF"));
     Serial.println();
   }
 
   // Начался новый день.
   void resetDaily() {
     long1Done_ = long2Done_ = limitDone_ = false;
+    postponed_ = RemindType::NONE;
+    offered_ = taken_ = 0;
   }
 
   // После включения: не повторять напоминания, время которых уже прошло.
@@ -105,10 +129,18 @@ public:
 
   // Вызывайте в каждом проходе главного цикла.
   // Заканчивает напоминание, когда время перерыва прошло.
+  // Заканчивает режим «не беспокоить», когда его время прошло.
   void update(uint32_t now) {
+    if (quiet_ && (now - quietStartMs_) >= QUIET_MS) {
+      quiet_ = false;
+      logEventStart(now, F("QUIET_OFF"));
+      Serial.println();
+    }
+
     if (active_ == RemindType::NONE) return;
     if ((now - startMs_) < (RUN_START_MS + durationMs_)) return;
 
+    countTaken();
     restartIntervals(active_, now);
     active_ = RemindType::NONE;
     beeper_.play(Sound::DONE, now);
@@ -120,9 +152,15 @@ public:
   void check(bool present, uint32_t totalSitMs, uint32_t now) {
     if (!present || active_ != RemindType::NONE) return;
 
-    if (snoozed_) {
-      if ((now - snoozeStartMs_) < SNOOZE_MS) return;
-      snoozed_ = false;
+    if (quiet_) return;
+
+    // Отложенное напоминание. Пока оно ждёт, другие не начинаются.
+    if (postponed_ != RemindType::NONE) {
+      if ((now - postponeStartMs_) < POSTPONE_MS) return;
+      const RemindType type = postponed_;
+      postponed_ = RemindType::NONE;
+      start(type, now, true);
+      return;
     }
 
     // 1. Напоминания по времени за день: от старшего к младшему.
@@ -172,6 +210,19 @@ public:
   }
 
   /* ---------- Состояние для дисплея ---------- */
+
+  // Время до конца режима «не беспокоить». 0 = режим выключен.
+  uint32_t quietMsLeft(uint32_t now) const {
+    return quiet_ ? remainingMs(QUIET_MS, now - quietStartMs_) : 0;
+  }
+
+  // Количество напоминаний за день: все и те, после которых перерыв сделан.
+  uint8_t breaksOffered() const {
+    return offered_;
+  }
+  uint8_t breaksTaken() const {
+    return taken_;
+  }
 
   RemindType active() const {
     return active_;
@@ -231,9 +282,10 @@ public:
       nextMs = min(nextMs, lookMs);
     }
 
-    if (snoozed_ && nextMs != NO_REMINDER) {
-      nextMs = max(nextMs, remainingMs(SNOOZE_MS, now - snoozeStartMs_));
+    if (postponed_ != RemindType::NONE) {
+      nextMs = remainingMs(POSTPONE_MS, now - postponeStartMs_);
     }
+    if (nextMs != NO_REMINDER) nextMs = max(nextMs, quietMsLeft(now));
     return nextMs;
   }
 
@@ -263,7 +315,9 @@ private:
     }
   }
 
-  void start(RemindType type, uint32_t now) {
+  // isRepeat = true: напоминание было отложено и начинается снова.
+  void start(RemindType type, uint32_t now, bool isRepeat = false) {
+    if (!isRepeat && offered_ < UINT8_MAX) offered_++;
     active_ = type;
     startMs_ = now;
     durationMs_ = durationOf(type);
@@ -271,6 +325,10 @@ private:
 
     logEventStart(now, F("REMIND,"));
     Serial.println((uint8_t)type);
+  }
+
+  void countTaken() {
+    if (taken_ < UINT8_MAX) taken_++;
   }
 
   // Правило старшинства: начать заново интервалы этого вида
@@ -295,6 +353,12 @@ private:
   bool long2Done_ = false;
   bool limitDone_ = false;
 
-  bool snoozed_ = false;
-  uint32_t snoozeStartMs_ = 0;
+  RemindType postponed_ = RemindType::NONE;
+  uint32_t postponeStartMs_ = 0;
+
+  bool quiet_ = false;
+  uint32_t quietStartMs_ = 0;
+
+  uint8_t offered_ = 0;
+  uint8_t taken_ = 0;
 };

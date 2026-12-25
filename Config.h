@@ -204,7 +204,10 @@ constexpr uint32_t LIMIT_TOTAL_MS = 480UL * MINUTE_MS;  // 8 часов
 constexpr uint32_t LONG_DURATION_MS = 15UL * MINUTE_MS;
 constexpr uint32_t LIMIT_DURATION_MS = 1UL * MINUTE_MS;
 
-constexpr uint32_t SNOOZE_MS = 5UL * MINUTE_MS;
+// Кнопка «отложить»: то же напоминание начнётся снова через это время.
+constexpr uint32_t POSTPONE_MS = 5UL * MINUTE_MS;
+// Режим «не беспокоить»: напоминаний нет в течение этого времени.
+constexpr uint32_t QUIET_MS = 30UL * MINUTE_MS;
 
 // Правило объединения: устройство не начинает напоминание, если старшее
 // напоминание начнётся в течение этого времени.
@@ -235,6 +238,9 @@ constexpr uint32_t DISPLAY_REFRESH_MS = 100UL;        // Обновление з
 constexpr uint32_t DISPLAY_SWITCH_MS = 3000UL;        // Показ разброса и расстояния
 constexpr uint32_t DISPLAY_SESSION_MS = 5000UL;       // Показ времени сеанса
 constexpr uint32_t LCD_PAGE_MS = 4000UL;              // 1602A: смена второй строки
+// После включения дисплей показывает сохранённое время за день.
+// Нажатие кнопки в течение этого времени начинает новый день.
+constexpr uint32_t BOOT_PROMPT_MS = 10000UL;
 constexpr uint32_t TELEMETRY_MS = 5000UL;             // Период телеметрии
 constexpr uint32_t SERIAL_BAUD = 115200UL;
 

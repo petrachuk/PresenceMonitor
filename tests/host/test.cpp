@@ -39,7 +39,7 @@ struct Sim{
     pir.update(now);
     PresenceEvent e=det.update(dist,pir,now);
     if(e==PresenceEvent::ENTERED){enters++; clock.startSession(); rem.restartSession(now);} 
-    if(e==PresenceEvent::LEFT){leaves++; rem.cancel();}
+    if(e==PresenceEvent::LEFT){leaves++; rem.personLeft();}
     if(clock.update(det.isPresent(),now)) rem.resetDaily();
     RemindType b=rem.active();
     rem.check(det.isPresent(),clock.totalMs(),now);
@@ -124,16 +124,32 @@ void testReminderPhases(){
   CHECK(r.phaseSecondsLeft(st+26999)==1);
   r.update(st+26999); CHECK(r.active()==RemindType::LOOK20);
   g_toneOn=0; r.update(st+27000); CHECK(r.active()==RemindType::NONE); CHECK(g_toneOn==1);
-  // snooze blocks, then releases
-  now=st+27000; r.snooze(now); now+=LOOK_INTERVAL_MS-1000; r.check(true,0,now); CHECK(r.active()==RemindType::NONE);
-  // (snooze expired long ago; LOOK interval not yet reached) 
-  now+=1000; r.check(true,0,now); CHECK(r.active()==RemindType::NONE); // merged: MICRO is due in 5 min
-  now+=5*MINUTE_MS; r.check(true,0,now); CHECK(r.active()==RemindType::MICRO);
-  r.dismiss(now); CHECK(r.active()==RemindType::NONE);
-  r.snooze(now); now+=LOOK_INTERVAL_MS; r.check(true,0,now-LOOK_INTERVAL_MS+1000); CHECK(r.active()==RemindType::NONE);
-  r.check(true,0,now); CHECK(r.active()!=RemindType::NONE); r.cancel();
-  r.snooze(now); r.check(true,LIMIT_TOTAL_MS,now+1000); CHECK(r.active()==RemindType::NONE);
-  r.check(true,LIMIT_TOTAL_MS,now+SNOOZE_MS); CHECK(r.active()==RemindType::LIMIT); r.cancel();
+  // quiet mode blocks reminders and ends after QUIET_MS (or by the second toggle)
+  now=st+27000; CHECK(r.breaksOffered()==1); CHECK(r.breaksTaken()==1);
+  r.toggleQuiet(now); CHECK(r.quietMsLeft(now)==QUIET_MS);
+  now+=MICRO_INTERVAL_MS; r.update(now-MICRO_INTERVAL_MS+QUIET_MS-1); CHECK(r.quietMsLeft(now-MICRO_INTERVAL_MS+QUIET_MS-1)==1);
+  r.check(true,0,now-MICRO_INTERVAL_MS+QUIET_MS-1); CHECK(r.active()==RemindType::NONE);
+  r.update(now); CHECK(r.quietMsLeft(now)==0); CHECK(g_log.find("QUIET_OFF")!=std::string::npos);
+  r.check(true,0,now); CHECK(r.active()==RemindType::MICRO); CHECK(r.breaksOffered()==2);
+  // postpone: the same reminder starts again after POSTPONE_MS and is counted once
+  r.postpone(now); CHECK(r.active()==RemindType::NONE); CHECK(r.msToNext(0,now)==POSTPONE_MS);
+  r.check(true,0,now+POSTPONE_MS-1); CHECK(r.active()==RemindType::NONE);
+  now+=POSTPONE_MS; r.check(true,0,now); CHECK(r.active()==RemindType::MICRO); CHECK(r.breaksOffered()==2);
+  // skip: not counted as taken, intervals start again
+  r.skip(now); CHECK(r.active()==RemindType::NONE); CHECK(r.breaksTaken()==1); CHECK(r.msToNext(0,now)<=LOOK_INTERVAL_MS);
+  r.restartSession(now); CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS);
+  // the person leaves during a reminder: the break is counted
+  now+=LOOK_INTERVAL_MS; r.check(true,0,now); CHECK(r.active()==RemindType::LOOK20);
+  r.personLeft(); CHECK(r.active()==RemindType::NONE); CHECK(r.breaksOffered()==3); CHECK(r.breaksTaken()==2);
+  // a postponed periodic reminder is dropped after an absence, a postponed day reminder stays
+  r.restartSession(now); now+=LOOK_INTERVAL_MS; r.check(true,0,now); r.postpone(now); r.restartSession(now);
+  CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS);
+  r.check(true,LIMIT_TOTAL_MS,now); CHECK(r.active()==RemindType::LIMIT); r.postpone(now); r.restartSession(now);
+  r.check(true,LIMIT_TOTAL_MS,now+POSTPONE_MS-1); CHECK(r.active()==RemindType::NONE);
+  r.check(true,LIMIT_TOTAL_MS,now+POSTPONE_MS); CHECK(r.active()==RemindType::LIMIT);
+  // second toggle switches quiet mode off; new day clears the counters
+  r.cancel(); r.toggleQuiet(now); r.toggleQuiet(now); CHECK(r.quietMsLeft(now)==0);
+  r.resetDaily(); CHECK(r.breaksOffered()==0); CHECK(r.breaksTaken()==0);
   // restoreDaily
   ReminderManager q(b); q.restartSession(0); q.restoreDaily(LONG1_TOTAL_MS+5); q.check(true,LONG1_TOTAL_MS+5,1000); CHECK(q.active()==RemindType::NONE);
 }

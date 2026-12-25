@@ -107,10 +107,11 @@ Screen without a reminder:
 |------|------|-------|
 | 1 | `Session     0:42` | Time of the session, hours and minutes. `Away` = no person |
 | 2 | `Today       3:15` | Sitting time of the day |
-| 2 | `Next break  18 m` | Time to the next reminder |
+| 2 | `Next break  18 m` | Time to the next reminder. `Quiet` = time to the end of the quiet mode |
+| 2 | `Breaks      5/7` | Completed breaks and all reminders of the day |
 | 2 | `D 573mm sd  12mm` | Distance and spread (`LCD_SHOW_SENSORS` = 1). `D----` = no echo |
 
-Line 2 changes each 4 seconds. The backlight is off when there is no person.
+Line 2 changes each 4 seconds and after a short push of the button. The backlight is off when there is no person.
 
 Screen during a reminder: line 1 shows the name (`Look far away`, `Short break`, `Active break`, `Long break (3 h)`, `Long break (6 h)`, `Day limit 8 h`). Line 2 shows the countdown: `Starts in    5 s`, then `Time left   1:59`.
 
@@ -122,7 +123,7 @@ Screen during a reminder: line 1 shows the name (`Look far away`, `Short break`,
 4. Put the device on the desk. The sensors must point at your body. The distance must be 30 cm to 80 cm.
 5. Open the serial monitor at 115200 baud to see the log.
 
-Sketch size: 12.9 KB of flash memory, 464 bytes of RAM.
+Sketch size: 13.6 KB of flash memory and 473 bytes of RAM with the 3461BS display; 17.2 KB and 531 bytes with the 1602A screen.
 
 ---
 
@@ -165,13 +166,19 @@ Rules:
 
 ### Button
 
-| Action | Result |
-|--------|--------|
-| Short push during a reminder | The reminder stops |
-| Short push without a reminder | No new reminders for 5 minutes |
-| Long push (1.5 s) | The session time and the reminder intervals go back to zero |
+| State | Short push | Long push (1.5 s) |
+|-------|------------|-------------------|
+| First 10 seconds after power-on | A new day starts | — |
+| A reminder is in progress | The reminder is postponed. It starts again after 5 minutes | The reminder is skipped |
+| No reminder | The display shows the next page | Quiet mode for 30 minutes. A second long push stops the mode |
 
-One short click confirms a short push. Three clicks confirm a long push.
+One click confirms a short push. Three clicks confirm a long push and the start of a new day.
+
+**New day after power-on.** If the memory contains a sitting time, the display shows it for 10 seconds (1602A screen: `Saved day   3:15` and `Press = new day`; 3461BS display: `H.MM`). Push the button to start the day from zero. If you do not push the button, the device continues the saved day.
+
+**Quiet mode.** New reminders do not start. The device continues to count the sitting time. The 1602A screen shows `Quiet       24 m`. The 3461BS display switches on the point of digit 1.
+
+**Break counter.** The 1602A screen shows `Breaks      5/7`: the completed breaks and all reminders of the day. A break is completed if the countdown goes to its end or if you go away during the reminder. A skipped reminder is not counted. The counter is not kept in EEPROM: after power-on it is zero.
 
 ---
 
@@ -191,6 +198,9 @@ All settings are in `Config.h`. Change only this file.
 | `PIR_ENTRY_WINDOW_MS` | 10000 | Maximum age of PIR motion for entry |
 | `PIR_EXIT_IDLE_MS` | 30000 | Minimum time without PIR motion for exit |
 | `DAY_RESET_ABSENCE_MS` | 6 h | Absence time that starts a new day |
+| `POSTPONE_MS` | 5 min | Time for which the button postpones a reminder |
+| `QUIET_MS` | 30 min | Duration of the quiet mode |
+| `BOOT_PROMPT_MS` | 10000 | Time after power-on in which the button starts a new day |
 | `ENABLE_REMINDERS` | 1 | 0 = no reminders |
 | `ENABLE_TELEMETRY` | 1 | 0 = no `T` lines in the log |
 | `ENABLE_WATCHDOG` | 0 | 1 = watchdog timer. Use only with the Optiboot bootloader |
@@ -238,10 +248,10 @@ E,uptime_s,event[,data]
 | `LEAVE` | `calm`, `far` or `miss` | Presence stops. The data shows the cause |
 | `REMIND` | Reminder number | A reminder starts |
 | `REMIND_END` | | The break is completed |
-| `DISMISS` | | Short push during a reminder |
-| `SNOOZE` | | Short push without a reminder |
-| `RESET` | | Long push |
-| `DAY_RESET` | | A new day starts |
+| `POSTPONE` | | Short push during a reminder |
+| `SKIP` | | Long push during a reminder |
+| `QUIET_ON`, `QUIET_OFF` | | Quiet mode starts, stops |
+| `DAY_RESET` | `absence` or `button` | A new day starts. The data shows the cause |
 
 ---
 
