@@ -23,6 +23,18 @@
   напоминание начнётся в течение REMIND_MERGE_WINDOW_MS.
 
   Эти два правила не дают напоминаниям идти одно сразу после другого.
+
+  Учёт отсутствия. Интервалы считают время сидения. Когда человек
+  вернулся, время отсутствия не входит в интервалы. Отсутствие — это
+  также перерыв:
+    - не меньше LOOK_DURATION_MS   — интервал LOOK20 начинается заново;
+    - не меньше MICRO_DURATION_MS  — также интервал MICRO;
+    - не меньше ACTIVE_DURATION_MS — также интервал ACTIVE.
+
+  Когда человек уходит во время напоминания, отсчёт продолжается
+  и заканчивается сигналом DONE. Перерывы ACTIVE, LONG1 и LONG2
+  засчитаны, только если человек отсутствовал не меньше половины
+  времени перерыва.
 */
 #pragma once
 
@@ -58,20 +70,38 @@ public:
 
   /* ---------- События от главной программы ---------- */
 
-  // Начался новый сеанс.
-  void restartSession(uint32_t now) {
-    cancel();
-    // Человек уходил: отложенное периодическое напоминание выполнено.
+  // Человек вернулся после отсутствия awayMs.
+  void personReturned(uint32_t awayMs, uint32_t now) {
+    // Интервалы считают время сидения: отсутствие в них не входит.
+    excludeAbsence(lastLookMs_, awayMs, now);
+    excludeAbsence(lastMicroMs_, awayMs, now);
+    excludeAbsence(lastActiveMs_, awayMs, now);
+
+    // Отсутствие — это перерыв такого вида.
+    RemindType rest = RemindType::NONE;
+    if (awayMs >= ACTIVE_DURATION_MS) {
+      rest = RemindType::ACTIVE;
+    } else if (awayMs >= MICRO_DURATION_MS) {
+      rest = RemindType::MICRO;
+    } else if (awayMs >= LOOK_DURATION_MS) {
+      rest = RemindType::LOOK20;
+    }
+    if (rest == RemindType::NONE) return;
+    restartIntervals(rest, now);
+
+    // Человек сам сделал отложенный перерыв. Перерыв засчитан.
     // Отложенное напоминание по времени за день остаётся.
-    if (postponed_ < RemindType::LONG1) postponed_ = RemindType::NONE;
-    lastLookMs_ = lastMicroMs_ = lastActiveMs_ = now;
+    if (postponed_ != RemindType::NONE && postponed_ <= rest) {
+      postponed_ = RemindType::NONE;
+      countTaken();
+    }
   }
 
-  // Человек ушёл. Если напоминание активно, перерыв начался: он засчитан.
-  void personLeft() {
+  // Человек ушёл. Детектор сообщает об уходе с задержкой seenAgoMs.
+  // Напоминание продолжается. Время задержки — это время отсутствия.
+  void personLeft(uint32_t seenAgoMs, uint32_t now) {
     if (active_ == RemindType::NONE) return;
-    countTaken();
-    cancel();
+    awayMs_ += min(seenAgoMs, now - startMs_);
   }
 
   // Прекращает напоминание без звука.
@@ -143,7 +173,7 @@ public:
     if (active_ == RemindType::NONE) return;
     if ((now - startMs_) < (RUN_START_MS + durationMs_)) return;
 
-    countTaken();
+    if (isBreakTaken()) countTaken();
     restartIntervals(active_, now);
     active_ = RemindType::NONE;
     beeper_.play(Sound::DONE, now);
@@ -153,9 +183,12 @@ public:
 
   // Вызывайте один раз в такт. Начинает напоминание, когда пришло время.
   void check(bool present, uint32_t totalSitMs, uint32_t now) {
-    if (!present || active_ != RemindType::NONE) return;
-
-    if (quiet_) return;
+    if (active_ != RemindType::NONE) {
+      // Время отсутствия во время напоминания.
+      if (!present) awayMs_ += SENSOR_TICK_MS;
+      return;
+    }
+    if (!present || quiet_) return;
 
     // Отложенное напоминание. Пока оно ждёт, другие не начинаются.
     if (postponed_ != RemindType::NONE) {
@@ -324,6 +357,7 @@ private:
     active_ = type;
     startMs_ = now;
     durationMs_ = durationOf(type);
+    awayMs_ = 0;
     beeper_.play((Sound)type, now);
 
     logEventStart(now, F("REMIND,"));
@@ -332,6 +366,19 @@ private:
 
   void countTaken() {
     if (taken_ < UINT8_MAX) taken_++;
+  }
+
+  // true = перерыв сделан. Перерывы ACTIVE, LONG1 и LONG2 требуют,
+  // чтобы человек встал. Остальные можно сделать на месте.
+  bool isBreakTaken() const {
+    const bool needsAbsence = (active_ >= RemindType::ACTIVE) && (active_ <= RemindType::LONG2);
+    return !needsAbsence || (awayMs_ >= durationMs_ / 2);
+  }
+
+  // Сдвигает начало интервала на время отсутствия.
+  static void excludeAbsence(uint32_t& intervalStartMs, uint32_t awayMs, uint32_t now) {
+    const uint32_t elapsedMs = now - intervalStartMs;
+    intervalStartMs = (awayMs >= elapsedMs) ? now : (intervalStartMs + awayMs);
   }
 
   // Правило старшинства: начать заново интервалы этого вида
@@ -347,6 +394,7 @@ private:
   RemindType active_ = RemindType::NONE;
   uint32_t startMs_ = 0;
   uint32_t durationMs_ = 0;
+  uint32_t awayMs_ = 0;  // Время отсутствия во время напоминания
 
   uint32_t lastLookMs_ = 0;
   uint32_t lastMicroMs_ = 0;

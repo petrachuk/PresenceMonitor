@@ -13,8 +13,8 @@
     окно      — последние WINDOW_SIZE измерений расстояния;
     разброс   — стандартное отклонение расстояния в окне;
     пропуск   — такт, в котором датчик расстояния не дал результат;
-    сеанс     — один непрерывный период присутствия;
-    опорное расстояние — среднее расстояние до человека в сеансе.
+    сеанс     — время сидения без отсутствия длиннее SESSION_BREAK_MS;
+    граница «far» — расстояние, дальше которого человек не сидит.
 */
 #pragma once
 
@@ -174,14 +174,15 @@ constexpr float ENTRY_STDDEV_MM = 15.0f;
 constexpr float CALM_STDDEV_MM = 3.0f;
 
 // Человек сидит не дальше этого расстояния. Если среднее расстояние
-// больше, вход запрещён и работает выход «far».
+// больше, вход запрещён. До конца автоматической настройки это также
+// граница выхода «far».
 constexpr int16_t ENTRY_MAX_DISTANCE_MM = 800;
-// Выход «far» работает также, если среднее расстояние больше опорного
-// на это значение.
-constexpr int16_t EXIT_FAR_DELTA_MM = 300;
 
 constexpr uint32_t ENTRY_CONFIRM_MS = 1000UL;      // Подтверждение входа
 constexpr uint32_t EXIT_CALM_CONFIRM_MS = 30000UL; // Подтверждение выхода «calm»
+// Подтверждение выхода «calm», когда сцена ближе границы «far»,
+// а пустое место дальше этой границы (вероятно, неподвижный человек).
+constexpr uint32_t EXIT_CALM_SEATED_CONFIRM_MS = 300000UL;
 constexpr uint32_t EXIT_FAR_CONFIRM_MS = 15000UL;  // Подтверждение выхода «far»
 constexpr uint32_t MIN_PRESENCE_LOCK_MS = 5000UL;  // Запрет выхода после входа
 
@@ -193,11 +194,37 @@ constexpr uint32_t PIR_EXIT_IDLE_MS = 30000UL;    // Нет движения д�
 static_assert(PIR_ENTRY_WINDOW_MS < PIR_EXIT_IDLE_MS,
               "PIR_ENTRY_WINDOW_MS must be less than PIR_EXIT_IDLE_MS");
 
-// Опорное расстояние медленно следует за средним расстоянием.
-constexpr float SEATED_MEAN_ALPHA = 0.05f;               // Доля нового значения
-constexpr uint32_t SEATED_MEAN_ADAPT_INTERVAL_MS = 30000UL;
+/* ---------- Автоматическая настройка границы выхода «far» ---------- */
+// Устройство само измеряет два расстояния (класс RangeCalibrator):
+//   - дальнее расстояние сидения: самое большое расстояние, на котором
+//     человек сидит. Измерение идёт, когда датчик движения сработал
+//     и расстояние не изменилось за RANGE_LEARN_CONFIRM_MS;
+//   - ближнее расстояние пустого места: самое малое расстояние, когда
+//     человека нет дольше RANGE_EMPTY_DELAY_MS.
+// Граница «far» = дальнее расстояние сидения + RANGE_MARGIN_MM, но не
+// меньше ENTRY_MAX_DISTANCE_MM. Если расстояние пустого места известно,
+// граница не больше середины между двумя расстояниями.
+constexpr int16_t RANGE_MARGIN_MM = 120;
+constexpr uint32_t RANGE_LEARN_CONFIRM_MS = 20000UL;
+// Измерение принято, если за RANGE_LEARN_CONFIRM_MS расстояние
+// изменилось не больше чем на это значение.
+constexpr int16_t RANGE_LEARN_TOLERANCE_MM = 150;
+// Доля нового значения. Дальнее расстояние сидения увеличивается быстро
+// и уменьшается медленно: новая дальняя поза принимается сразу.
+constexpr float RANGE_SEATED_UP_ALPHA = 0.5f;
+constexpr float RANGE_SEATED_DOWN_ALPHA = 0.002f;
+constexpr uint32_t RANGE_EMPTY_DELAY_MS = 60000UL;
+// Ближнее расстояние пустого места только уменьшается (доля за один такт).
+constexpr float RANGE_EMPTY_DOWN_ALPHA = 0.002f;
+// Это условие не даёт принять измерение во время ухода: выход невозможен
+// раньше, чем через PIR_EXIT_IDLE_MS после движения.
+static_assert(RANGE_LEARN_CONFIRM_MS < PIR_EXIT_IDLE_MS,
+              "RANGE_LEARN_CONFIRM_MS must be less than PIR_EXIT_IDLE_MS");
 
 /* ==================== УЧЁТ ВРЕМЕНИ ==================== */
+
+// Отсутствие короче этого времени не заканчивает сеанс.
+constexpr uint32_t SESSION_BREAK_MS = 2UL * 60UL * 1000UL;
 
 // Устройство не имеет часов реального времени. Новый день начинается,
 // когда отсутствие непрерывно длится это время.

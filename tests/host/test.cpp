@@ -31,7 +31,7 @@ void testStats(){
 
 struct Sim{
   PirSensor pir; PresenceDetector det; SitClock clock; Beeper beeper; ReminderManager rem{beeper};
-  uint32_t now; int enters=0, leaves=0; std::vector<std::pair<uint32_t,int>> reminds;
+  uint32_t now; uint32_t lastAwayMs=0; int enters=0, leaves=0; std::vector<std::pair<uint32_t,int>> reminds;
   explicit Sim(uint32_t start=0):now(start){}
   // one tick
   void tick(int16_t dist,bool pirHigh){
@@ -39,8 +39,8 @@ struct Sim{
     for(uint32_t t=now-SENSOR_TICK_MS+1;t<=now;t+=10){ beeper.update(t); RemindType before=rem.active(); rem.update(t); (void)before; }
     pir.update(now);
     PresenceEvent e=det.update(dist,pir,now);
-    if(e==PresenceEvent::ENTERED){enters++; clock.startSession(); rem.restartSession(now);} 
-    if(e==PresenceEvent::LEFT){leaves++; rem.personLeft();}
+    if(e==PresenceEvent::ENTERED){enters++; lastAwayMs=clock.personReturned(); rem.personReturned(lastAwayMs,now);}
+    if(e==PresenceEvent::LEFT){leaves++; uint32_t ago=det.msSinceSeen(now); clock.personLeft(ago); rem.personLeft(ago,now);}
     if(clock.update(det.isPresent(),now)) rem.resetDaily();
     RemindType b=rem.active();
     rem.check(det.isPresent(),clock.totalMs(),now);
@@ -60,17 +60,19 @@ void testPresence(uint32_t start){
     Sim s(start); s.run(60000,700,1.0,false);
     s.run(5000,500,30,true); CHECK(s.enters==1); CHECK(s.det.isPresent());
     s.run(30*60000,500,8,false,20000); CHECK(s.leaves==0);
-    s.run(180000,520,1.0,false); CHECK(s.leaves==1); CHECK(s.enters==1); // no re-entry flap
+    // the empty scene was at 700 mm before, so the calm exit at 520 mm needs the long confirmation
+    s.run(180000,520,1.0,false); CHECK(s.leaves==0);
+    s.run(240000,520,1.0,false); CHECK(s.leaves==1); CHECK(s.enters==1); // no re-entry flap
     CHECK(g_log.find("LEAVE,calm")!=std::string::npos);
     s.run(600000,520,1.0,false); CHECK(s.enters==1);
-    // total sit time ~ 5 s + 30 min + exit delay (<= ~65 s)
-    double min=s.clock.totalMs()/60000.0; printf("   total=%.2f min\n",min); CHECK(min>30.0 && min<31.5);
+    // total sit time ~ 5 s + 30 min. The exit delay (30...65 s) is not counted.
+    double min=s.clock.totalMs()/60000.0; printf("   total=%.2f min\n",min); CHECK(min>30.0 && min<30.35);
   }
   { // leaves, chair 40 cm farther with noisy echo -> "far"
     g_log.clear(); Sim s(start); s.run(20000,900,1.0,false);
     s.run(5000,500,30,true); CHECK(s.enters==1);
     s.run(600000,500,8,false,20000);
-    s.run(120000,950,6,false); printf("   far log: %s leaves=%d sd=%.1f mean=%.0f base=%.0f pir=%u\n",g_log.c_str(),s.leaves,s.det.stddevMm(),s.det.meanMm(),s.det.seatedMeanMm(),s.pir.idleTicks()); CHECK(s.leaves==1); CHECK(g_log.find("LEAVE,far")!=std::string::npos);
+    s.run(120000,950,6,false); printf("   far log: %s leaves=%d sd=%.1f mean=%.0f base=%.0f pir=%u\n",g_log.c_str(),s.leaves,s.det.stddevMm(),s.det.meanMm(),s.det.farLimitMm(),s.pir.idleTicks()); CHECK(s.leaves==1); CHECK(g_log.find("LEAVE,far")!=std::string::npos);
     s.run(600000,950,6,false); CHECK(s.enters==1);
   }
   { // leaves, scene at 85 cm (above range), delta < 300, noise above calm threshold -> "far"
@@ -113,9 +115,10 @@ void testReminders(uint32_t start){
   CHECK(cnt[4]==1); CHECK(cnt[5]==1); CHECK(cnt[6]==1); CHECK(cnt[3]>=3);
 }
 
+static const uint32_t LONG_AWAY=3600000u;
 void testReminderPhases(){
   Beeper b; ReminderManager r(b); uint32_t now=0xFFFFF000u; // near millis wrap
-  r.restartSession(now);
+  r.personReturned(LONG_AWAY,now);
   now+=LOOK_INTERVAL_MS; r.check(true,0,now); CHECK(r.active()==RemindType::LOOK20);
   uint32_t st=now;
   CHECK(r.phase(st+100)==RemindPhase::SHOW_TYPE);
@@ -138,24 +141,121 @@ void testReminderPhases(){
   now+=POSTPONE_MS; r.check(true,0,now); CHECK(r.active()==RemindType::MICRO); CHECK(r.breaksOffered()==2);
   // skip: not counted as taken, intervals start again
   r.skip(now); CHECK(r.active()==RemindType::NONE); CHECK(r.breaksTaken()==1); CHECK(r.msToNext(0,now)<=LOOK_INTERVAL_MS);
-  r.restartSession(now); CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS);
-  // the person leaves during a reminder: the break is counted
+  r.personReturned(LONG_AWAY,now); CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS);
+  // the person leaves during a reminder: the reminder continues and ends with the DONE sound
   now+=LOOK_INTERVAL_MS; r.check(true,0,now); CHECK(r.active()==RemindType::LOOK20);
-  r.personLeft(); CHECK(r.active()==RemindType::NONE); CHECK(r.breaksOffered()==3); CHECK(r.breaksTaken()==2);
-  // a postponed periodic reminder is dropped after an absence, a postponed day reminder stays
-  r.restartSession(now); now+=LOOK_INTERVAL_MS; r.check(true,0,now); r.postpone(now); r.restartSession(now);
-  CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS);
-  r.check(true,LIMIT_TOTAL_MS,now); CHECK(r.active()==RemindType::LIMIT); r.postpone(now); r.restartSession(now);
+  r.personLeft(1000,now+5000); r.check(false,0,now+5250); CHECK(r.active()==RemindType::LOOK20);
+  g_toneOn=0; now+=27000; r.update(now); CHECK(r.active()==RemindType::NONE); CHECK(g_toneOn==1);
+  CHECK(r.breaksOffered()==3); CHECK(r.breaksTaken()==2);
+  // a postponed periodic reminder: the person makes the break without the device -> done and counted
+  r.personReturned(LONG_AWAY,now); now+=LOOK_INTERVAL_MS; r.check(true,0,now); CHECK(r.active()==RemindType::LOOK20); r.postpone(now);
+  r.personReturned(LOOK_DURATION_MS-1,now); CHECK(r.msToNext(0,now)==POSTPONE_MS); // too short: still postponed
+  r.personReturned(LOOK_DURATION_MS,now); CHECK(r.msToNext(0,now)>POSTPONE_MS); CHECK(r.breaksOffered()==4); CHECK(r.breaksTaken()==3);
+  // a postponed day reminder stays after an absence
+  r.check(true,LIMIT_TOTAL_MS,now); CHECK(r.active()==RemindType::LIMIT); r.postpone(now); r.personReturned(LONG_AWAY,now);
   r.check(true,LIMIT_TOTAL_MS,now+POSTPONE_MS-1); CHECK(r.active()==RemindType::NONE);
   r.check(true,LIMIT_TOTAL_MS,now+POSTPONE_MS); CHECK(r.active()==RemindType::LIMIT);
   // second toggle switches quiet mode off; new day clears the counters
   r.cancel(); r.toggleQuiet(now); r.toggleQuiet(now); CHECK(r.quietMsLeft(now)==0);
   r.resetDaily(); CHECK(r.breaksOffered()==0); CHECK(r.breaksTaken()==0);
   // restoreDaily
-  ReminderManager q(b); q.restartSession(0); q.restoreDaily(LONG1_TOTAL_MS+5); q.check(true,LONG1_TOTAL_MS+5,1000); CHECK(q.active()==RemindType::NONE);
+  ReminderManager q(b); q.personReturned(LONG_AWAY,0); q.restoreDaily(LONG1_TOTAL_MS+5); q.check(true,LONG1_TOTAL_MS+5,1000); CHECK(q.active()==RemindType::NONE);
+}
+
+// Absence is a break; intervals count the sitting time only.
+void testAbsenceRules(){
+  Beeper b; ReminderManager r(b); uint32_t now=0xFFFFE000u;
+  r.personReturned(LONG_AWAY,now); CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS);
+  // 10 min of sitting, then 15 s away: nothing starts again, the 15 s are not counted
+  now+=10*MINUTE_MS; now+=15000; r.personReturned(15000,now);
+  CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS-10*MINUTE_MS);
+  // 1 min away: LOOK20 starts again, MICRO does not (sitting time for MICRO is still 10 min)
+  now+=MINUTE_MS; r.personReturned(MINUTE_MS,now); CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS);
+  now+=LOOK_INTERVAL_MS; r.check(true,0,now); CHECK(r.active()==RemindType::LOOK20); r.skip(now);
+  // skip started LOOK20 again; MICRO: 45 - 30 = 15 min left -> merge rule hides LOOK20 (20 min)
+  CHECK(r.msToNext(0,now)==MICRO_INTERVAL_MS-30*MINUTE_MS);
+  // 3 min away: MICRO and LOOK20 start again, ACTIVE does not
+  now+=3*MINUTE_MS; r.personReturned(3*MINUTE_MS,now); CHECK(r.msToNext(0,now)==LOOK_INTERVAL_MS);
+  now+=MICRO_INTERVAL_MS; // sitting 30+45 = 75 min for ACTIVE: 15 min left; MICRO is due now
+  r.check(true,0,now); CHECK(r.active()==RemindType::MICRO); r.skip(now);
+  // 6 min away: all intervals start again
+  now+=6*MINUTE_MS; r.personReturned(6*MINUTE_MS,now);
+  now+=ACTIVE_INTERVAL_MS-1; r.check(true,0,now); CHECK(r.active()==RemindType::NONE);
+  now+=1; r.check(true,0,now); CHECK(r.active()==RemindType::ACTIVE);
+  // ACTIVE break: the person stays at the desk -> not counted
+  uint8_t taken=r.breaksTaken(); uint32_t st=now;
+  for(uint32_t t=st;t<st+7000+ACTIVE_DURATION_MS;t+=SENSOR_TICK_MS){ r.check(true,0,t); r.update(t); }
+  r.update(st+7000+ACTIVE_DURATION_MS); CHECK(r.active()==RemindType::NONE); CHECK(r.breaksTaken()==taken);
+  // ACTIVE break: the person is away for 3 of 5 minutes -> counted
+  now=st+7000+ACTIVE_DURATION_MS+ACTIVE_INTERVAL_MS; r.check(true,0,now); CHECK(r.active()==RemindType::ACTIVE); st=now;
+  for(uint32_t t=st;t<st+7000+ACTIVE_DURATION_MS;t+=SENSOR_TICK_MS){ bool away=(t-st)>=60000 && (t-st)<240000;
+    if((t-st)==60000) r.personLeft(45000,t); r.check(!away,0,t); r.update(t); }
+  r.update(st+7000+ACTIVE_DURATION_MS); CHECK(r.active()==RemindType::NONE); CHECK(r.breaksTaken()==taken+1);
+}
+
+// Sit clock: late exit report, short and long absences.
+void testSessions(uint32_t start){
+  printf("-- sessions, start=%u\n",start);
+  Sim s(start); s.run(20000,1450,1.0,false);
+  s.run(5000,550,30,true); CHECK(s.enters==1);
+  s.run(10*60000,550,8,false,20000);
+  // 90 s away: the detector reports it late, the session continues
+  s.run(90000,1450,1.5,false); CHECK(s.leaves==1);
+  s.run(5000,550,30,true); CHECK(s.enters==2);
+  printf("   away=%.0f s session=%.2f min\n",s.lastAwayMs/1000.0,s.clock.sessionMs()/60000.0);
+  CHECK(s.lastAwayMs>80000 && s.lastAwayMs<100000);
+  CHECK(s.clock.sessionMs()>10*60000 && s.clock.sessionMs()<10*60000+25000);
+  CHECK(s.clock.totalMs()==s.clock.sessionMs());
+  // 5 min away: a new session; the total continues
+  s.run(10*60000,550,8,false,20000); uint32_t total=s.clock.totalMs();
+  s.run(5*60000,1450,1.5,false); CHECK(s.leaves==2);
+  s.run(5000,550,30,true); CHECK(s.enters==3);
+  CHECK(s.clock.sessionMs()<10000); CHECK(s.clock.totalMs()>total-30000 && s.clock.totalMs()<total+30000);
+  CHECK(g_log.find("LEAVE,far,")!=std::string::npos);
+}
+
+// Automatic far limit.
+void testRange(uint32_t start){
+  printf("-- range, start=%u\n",start);
+  { RangeCalibrator c; CHECK(c.farLimitMm()==ENTRY_MAX_DISTANCE_MM);
+    c.learnSeated(400); CHECK(c.farLimitMm()==ENTRY_MAX_DISTANCE_MM); c.learnSeated(780); c.learnSeated(780); CHECK(c.farLimitMm()>ENTRY_MAX_DISTANCE_MM); c=RangeCalibrator(); c.learnSeated(400);
+    c.learnSeated(600); CHECK(c.seatedFarMm()==500); c.learnSeated(300); CHECK(c.seatedFarMm()>499);
+    c.learnEmpty(1500); CHECK(c.isEmptyKnown()); CHECK(c.farLimitMm()==ENTRY_MAX_DISTANCE_MM); // empty scene is far: not below the default
+    c.learnEmpty(1600); CHECK(c.emptyNearMm()==1500);
+    for(int i=0;i<5000;i++) c.learnEmpty(650); CHECK(c.emptyNearMm()<651);
+    CHECK(std::fabs(c.farLimitMm()-(c.seatedFarMm()+c.emptyNearMm())/2)<0.01);
+    for(int i=0;i<5000;i++) c.learnEmpty(300); CHECK(!c.isEmptyKnown()); CHECK(c.farLimitMm()==ENTRY_MAX_DISTANCE_MM); } // wrong value: not used
+  { // person sits near (350 mm); the empty chair is in the entry range (700 mm) with noise
+    g_log.clear(); Sim s(start); s.run(120000,700,5,false); CHECK(s.enters==0);
+    s.run(5000,350,30,true); CHECK(s.enters==1);
+    s.run(20*60000,350,8,false,20000); CHECK(s.leaves==0);
+    printf("   seated=%.0f empty=%.0f limit=%.0f\n",s.det.range().seatedFarMm(),s.det.range().emptyNearMm(),s.det.farLimitMm());
+    CHECK(s.det.farLimitMm()>420 && s.det.farLimitMm()<560);
+    s.run(120000,700,5,false); CHECK(s.leaves==1); CHECK(g_log.find("LEAVE,far")!=std::string::npos); }
+  { // a new posture (350 -> 480 mm) with PIR motion: the limit follows, no exit
+    Sim s(start); s.run(5000,350,30,true); s.run(10*60000,350,8,false,20000);
+    s.run(10*60000,480,8,false,20000); CHECK(s.leaves==0); CHECK(s.det.range().seatedFarMm()>450);
+    // the exit to an empty scene is not learned as a sitting distance
+    float seated=s.det.range().seatedFarMm(); s.run(5000,700,150,true); s.run(180000,1450,1.5,false); CHECK(s.leaves==1);
+    CHECK(std::fabs(s.det.range().seatedFarMm()-seated)<1.0f); }
+}
+
+// A person who does not move is not an empty chair, if the empty scene is known to be far.
+void testStillPerson(uint32_t start){
+  printf("-- still person, start=%u\n",start);
+  Sim s(start); s.run(180000,1450,1.5,false);
+  s.run(5000,560,30,true); CHECK(s.enters==1);
+  s.run(5*60000,560,8,false,20000); CHECK(s.det.range().isEmptyKnown());
+  printf("   seated=%.0f empty=%.0f limit=%.0f\n",s.det.range().seatedFarMm(),s.det.range().emptyNearMm(),s.det.farLimitMm());
+  CHECK(s.det.farLimitMm()==ENTRY_MAX_DISTANCE_MM);
+  s.run(4*60000,565,1.5,false); CHECK(s.leaves==0);      // 4 min without motion: stays
+  s.run(60000,565,30,true); s.run(3*60000,1450,1.5,false); CHECK(s.leaves==1); // goes away: "far" works as before
+  CHECK(g_log.find("LEAVE,far")!=std::string::npos);
 }
 
 void testBeeper(){
+
+
   Beeper b; g_toneOn=0; uint32_t t=0xFFFFFF00u; b.play(Sound::MICRO,t); CHECK(g_toneOn==1);
   b.update(t+199); CHECK(g_toneOn==1); b.update(t+200); CHECK(g_toneOn==0);
   b.update(t+349); CHECK(g_toneOn==0); b.update(t+350); CHECK(g_toneOn==1);
@@ -275,6 +375,6 @@ void testRtc(){
 
 int main(){
   testStats(); testPresence(0); testPresence(0xFFFF0000u); testReminders(0); testReminders(0xFFF00000u);
-  testReminderPhases(); testBeeper(); testButton(); testSitClock(); testSitClockWithRtc(); testStorage(); testRtc();
+  testReminderPhases(); testAbsenceRules(); testSessions(0); testSessions(0xFFFF0000u); testRange(0); testRange(0xFFFF0000u); testStillPerson(0); testStillPerson(0xFFFF0000u); testBeeper(); testButton(); testSitClock(); testSitClockWithRtc(); testStorage(); testRtc();
   printf(fails?"FAILED: %d\n":"ALL OK\n",fails); return fails;
 }

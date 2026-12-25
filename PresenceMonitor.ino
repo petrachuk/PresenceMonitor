@@ -167,7 +167,7 @@ void printTelemetry(uint32_t now) {
   Serial.print(',');
   Serial.print((int16_t)g_presence.meanMm());
   Serial.print(',');
-  Serial.print((int16_t)g_presence.seatedMeanMm());
+  Serial.print((int16_t)g_presence.farLimitMm());
   Serial.print(',');
   Serial.print(g_pir.idleSeconds());
   Serial.print(',');
@@ -278,13 +278,19 @@ void sensorTask(uint32_t now) {
   const PresenceEvent event = g_presence.update(g_ultrasonic.distanceMm(), g_pir, now);
 
   if (event == PresenceEvent::ENTERED) {
-    g_sitClock.startSession();
+    // Короткое отсутствие не начинает новый сеанс (SESSION_BREAK_MS).
+    const uint32_t awayMs = g_sitClock.personReturned();
+    logEventStart(now, F("AWAY,"));
+    Serial.println(awayMs / 1000UL);
 #if ENABLE_REMINDERS
-    g_reminders.restartSession(now);
+    g_reminders.personReturned(awayMs, now);
 #endif
   } else if (event == PresenceEvent::LEFT) {
+    // Детектор сообщает об уходе с задержкой. Исправить время сидения.
+    const uint32_t seenAgoMs = g_presence.msSinceSeen(now);
+    g_sitClock.personLeft(seenAgoMs);
 #if ENABLE_REMINDERS
-    g_reminders.personLeft();
+    g_reminders.personLeft(seenAgoMs, now);
 #endif
   }
 
@@ -665,7 +671,7 @@ void setup() {
 
   Serial.println(F("# E,uptime_s,event[,data]"));
 #if ENABLE_TELEMETRY
-  Serial.println(F("# T,uptime_s,present,sd_raw_mm,sd_mm,mean_mm,base_mm,"
+  Serial.println(F("# T,uptime_s,present,sd_raw_mm,sd_mm,mean_mm,far_limit_mm,"
                    "pir_idle_s,miss_ticks,session_min,total_min"));
 #endif
 }

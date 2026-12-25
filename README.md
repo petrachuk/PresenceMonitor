@@ -184,7 +184,18 @@ Rules:
 
 - When a reminder ends, the intervals of this reminder and of all reminders with a smaller number start again.
 - A reminder does not start if a reminder with a larger number will start in less than 10 minutes.
-- If you go away from the desk, the device stops the reminder. A new session starts when you come back.
+- If you go away from the desk during a reminder, the countdown continues. A sound shows the end of the break.
+
+**Absence.** The intervals count the sitting time. The time of an absence is not in the intervals. An absence is also a break:
+
+| Absence | Result |
+|---------|--------|
+| Less than 20 seconds | No change |
+| 20 seconds or more | The interval of LOOK20 starts again |
+| 2 minutes or more | The intervals of LOOK20 and MICRO start again. A new session starts |
+| 5 minutes or more | All intervals start again |
+
+The device finds an absence 30 to 65 seconds after you go away. It subtracts this delay from the sitting time.
 
 ### Button
 
@@ -200,7 +211,7 @@ One click confirms a short push. Three clicks confirm a long push and the start 
 
 **Quiet mode.** New reminders do not start. The device continues to count the sitting time. The 1602A screen shows `Quiet       24 m`. The 3461BS display switches on the point of digit 1.
 
-**Break counter.** The 1602A screen shows `Breaks      5/7`: the completed breaks and all reminders of the day. A break is completed if the countdown goes to its end or if you go away during the reminder. A skipped reminder is not counted. The counter is kept in EEPROM together with the sitting time.
+**Break counter.** The 1602A screen shows `Breaks      5/7`: the completed breaks and all reminders of the day. A break is completed if the countdown goes to its end. The breaks ACTIVE, LONG1 and LONG2 are completed only if you are away from the desk for a minimum of half of the break time. If you postpone a reminder and then go away for the time of the break, the break is completed. A skipped reminder is not counted. The counter is kept in EEPROM together with the sitting time.
 
 ---
 
@@ -212,10 +223,12 @@ All settings are in `Config.h`. Change only this file.
 |---------|---------|----------|
 | `ENTRY_STDDEV_MM` | 15.0 | Spread that shows a person (entry) |
 | `CALM_STDDEV_MM` | 3.0 | Spread that shows a scene without motion (exit) |
-| `ENTRY_MAX_DISTANCE_MM` | 800 | Maximum distance of a person. A larger distance prevents entry and starts exit `far` |
-| `EXIT_FAR_DELTA_MM` | 300 | Distance increase that also starts exit `far` |
+| `ENTRY_MAX_DISTANCE_MM` | 800 | Maximum distance of a person. A larger distance prevents entry. Before the automatic adjustment is completed, it is also the limit of exit `far` |
+| `RANGE_MARGIN_MM` | 120 | Automatic adjustment: the limit of exit `far` is the far sitting distance plus this value |
+| `SESSION_BREAK_MS` | 2 min | An absence shorter than this time does not stop the session |
 | `ENTRY_CONFIRM_MS` | 1000 | Time to confirm entry |
 | `EXIT_CALM_CONFIRM_MS` | 30000 | Time to confirm exit `calm` |
+| `EXIT_CALM_SEATED_CONFIRM_MS` | 300000 | Time to confirm exit `calm` if the scene is nearer than the `far` limit and the empty scene is farther than this limit. Then the scene is probably a person who does not move |
 | `EXIT_FAR_CONFIRM_MS` | 15000 | Time to confirm exit `far` |
 | `PIR_ENTRY_WINDOW_MS` | 10000 | Maximum age of PIR motion for entry |
 | `PIR_EXIT_IDLE_MS` | 30000 | Minimum time without PIR motion for exit |
@@ -243,7 +256,7 @@ Speed: 115200 baud. Lines that start with `#` are comments.
 ### Telemetry line (each 5 seconds)
 
 ```
-T,uptime_s,present,sd_raw_mm,sd_mm,mean_mm,base_mm,pir_idle_s,miss_ticks,session_min,total_min
+T,uptime_s,present,sd_raw_mm,sd_mm,mean_mm,far_limit_mm,pir_idle_s,miss_ticks,session_min,total_min
 T,125,1,7.4,6.9,512,508,3,0,2,37
 ```
 
@@ -254,7 +267,7 @@ T,125,1,7.4,6.9,512,508,3,0,2,37
 | `sd_raw_mm` | Spread of the last 20 distance samples, mm |
 | `sd_mm` | Spread after the median filter, mm. The detector uses this value |
 | `mean_mm` | Mean distance, mm |
-| `base_mm` | Reference distance of the session, mm. 0 = absence |
+| `far_limit_mm` | Limit of exit `far`, mm (automatic adjustment) |
 | `pir_idle_s` | Time after the last PIR motion, seconds. 16383 = no motion until now |
 | `miss_ticks` | Number of sensor ticks (250 ms) without echo |
 | `session_min` | Sitting time of the session, minutes |
@@ -269,7 +282,8 @@ E,uptime_s,event[,data]
 | Event | Data | Meaning |
 |-------|------|---------|
 | `ENTER` | `US`, `PIR` or `US+PIR`, then mean distance in mm | Presence starts |
-| `LEAVE` | `calm`, `far` or `miss` | Presence stops. The data shows the cause |
+| `LEAVE` | `calm`, `far` or `miss`, then seconds | Presence stops. The data shows the cause and the time after the person went away |
+| `AWAY` | Seconds | Comes after `ENTER`: the duration of the absence |
 | `REMIND` | Reminder number | A reminder starts |
 | `REMIND_END` | | The break is completed |
 | `POSTPONE` | | Short push during a reminder |
@@ -290,7 +304,16 @@ Do this procedure after the first installation and after you move the device.
 5. Find the typical `sd_mm` of step 2 (`S`) and of step 3 (`W`).
 6. Set `CALM_STDDEV_MM` to a value larger than `E` and smaller than `S`.
 7. Set `ENTRY_STDDEV_MM` to a value larger than `E` and smaller than `W`.
-8. If `E` is not smaller than `S`, the spread cannot find the difference. Then the `far` exit and the PIR sensor do the work. Make sure that `mean_mm` of the empty chair is more than `EXIT_FAR_DELTA_MM` larger than `mean_mm` of the person.
+8. If `E` is not smaller than `S`, the spread cannot find the difference. Then the `far` exit and the PIR sensor do the work. Make sure that `mean_mm` of the empty chair is larger than `far_limit_mm`.
+
+### Automatic adjustment of the `far` limit
+
+The device measures two distances during operation:
+
+- the far sitting distance: the largest distance at which the person sits. The device accepts a measurement when the PIR sensor finds motion and the distance stays the same for 20 seconds;
+- the near empty distance: the smallest distance of the scene when the person is away for more than 1 minute.
+
+The limit of exit `far` is the far sitting distance plus `RANGE_MARGIN_MM`, but not less than `ENTRY_MAX_DISTANCE_MM`. If the near empty distance is known, the limit is not more than the middle between the two distances. Only this second rule can make the limit smaller than `ENTRY_MAX_DISTANCE_MM`. The column `far_limit_mm` shows the limit. The values are kept in RAM only. After power-on the limit is `ENTRY_MAX_DISTANCE_MM` until the first measurement.
 
 ---
 
